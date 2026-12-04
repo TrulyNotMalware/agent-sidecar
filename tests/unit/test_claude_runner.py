@@ -1,3 +1,4 @@
+import json
 from collections.abc import AsyncGenerator, Sequence
 from pathlib import Path
 from typing import Any, cast
@@ -9,6 +10,13 @@ from sidecar import claude_runner
 from sidecar.claude_runner import ClaudePolicy
 from sidecar.errors import ApiError, ErrorCode
 from sidecar.events import DoneEvent, RunnerEvent, SessionEvent, TextEvent, TurnSpec
+
+
+@pytest.fixture(autouse=True)
+def _api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Turns refuse to start without an API credential; give every test one."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-unit-test")
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
 
 
 def _install_fake_query(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
@@ -25,6 +33,10 @@ def _install_fake_query(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         if isinstance(mcp, str) and Path(mcp).is_file():
             seen["mcp_file_content"] = Path(mcp).read_text()
             seen["mcp_file_mode"] = Path(mcp).stat().st_mode & 0o777
+        settings = options.settings
+        if settings is not None and Path(settings).is_file():
+            seen["settings_file_content"] = json.loads(Path(settings).read_text())
+            seen["settings_file_mode"] = Path(settings).stat().st_mode & 0o777
         system = options.system_prompt
         if isinstance(system, dict):
             system_file = Path(cast("dict[str, str]", system)["path"])
@@ -89,6 +101,82 @@ async def test_sidecar_secrets_are_blanked_in_the_cli_env(monkeypatch: pytest.Mo
 
     assert seen["options"].env["BEARER_SECRET"] == ""
     assert seen["options"].env["OPENAI_API_KEY"] == ""
+
+
+async def test_the_subscription_token_is_blanked_in_the_cli_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "oauth-token")
+    seen = _install_fake_query(monkeypatch)
+
+    await _run()
+
+    assert seen["options"].env["CLAUDE_CODE_OAUTH_TOKEN"] == ""
+
+
+@pytest.mark.parametrize(
+    "withheld",
+    [
+        (),
+        ("ANTHROPIC_API_KEY",),  # a key blanked in the CLI's env does not count either
+    ],
+)
+async def test_no_api_credential_fails_the_turn_before_the_cli_starts(
+    monkeypatch: pytest.MonkeyPatch, withheld: tuple[str, ...]
+) -> None:
+    # The CLI would otherwise fall back to a subscription login (token or keychain).
+    if not withheld:
+        monkeypatch.delenv("ANTHROPIC_API_KEY")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "oauth-token")
+    seen = _install_fake_query(monkeypatch)
+
+    with pytest.raises(ApiError) as exc_info:
+        await _run(policy=ClaudePolicy(withheld_env=withheld))
+
+    assert exc_info.value.code == ErrorCode.SDK_ERROR
+    assert exc_info.value.message == claude_runner.NO_API_CREDENTIAL
+    assert "options" not in seen  # the CLI never started
+
+
+async def test_loaded_settings_cannot_unpin_the_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A settings file's `env` applies over the CLI's environment; --settings (flag
+    # settings) outranks user, project and local ones, so it pins the credentials.
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "oauth-token")
+    seen = _install_fake_query(monkeypatch)
+
+    await _run(
+        policy=ClaudePolicy(setting_sources=("user", "project"), anthropic_api_key="sk-ant-key")
+    )
+
+    assert seen["settings_file_content"] == {
+        "env": {
+            "ANTHROPIC_API_KEY": "sk-ant-key",
+            "ANTHROPIC_AUTH_TOKEN": "",
+            "CLAUDE_CODE_OAUTH_TOKEN": "",
+        }
+    }
+    assert seen["settings_file_mode"] == 0o600  # it carries the key
+    assert not Path(seen["options"].settings).exists()  # removed once the turn ends
+
+
+async def test_without_setting_sources_no_settings_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = _install_fake_query(monkeypatch)
+
+    await _run()
+
+    assert seen["options"].settings is None
+
+
+async def test_a_gateway_auth_token_is_an_api_credential(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "gateway-token")
+    seen = _install_fake_query(monkeypatch)
+
+    await _run()
+
+    assert "options" in seen
 
 
 async def test_extra_withheld_names_are_blanked_too(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -415,6 +503,7 @@ async def test_system_prompt_goes_to_a_private_file_not_argv(
 
 async def test_settings_api_key_reaches_the_cli(monkeypatch: pytest.MonkeyPatch) -> None:
     # Settings may read it from .env, which the CLI's inherited environment lacks.
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
     seen = _install_fake_query(monkeypatch)
 
     await _run(policy=ClaudePolicy(anthropic_api_key="sk-ant-from-dotenv"))

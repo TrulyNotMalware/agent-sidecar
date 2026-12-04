@@ -22,18 +22,14 @@ contract itself lives in `openapi.yaml`.
 | `MCP_CONFIG_PATH` | unset | Path to `mcp.json` for **extra** static MCP servers (typically `/etc/sidecar/mcp.json`). For `PROVIDER=claude` these are merged with the per-turn scoped entry; the per-turn entry wins on a name collision. |
 | `MCP_SERVER_URL` | unset | Streamable-HTTP URL of the consumer's domain-tools MCP server. When set together with a per-turn `X-Turn-Token`, the sidecar injects a scoped MCP entry for both providers and forwards the token as its `Authorization` bearer. |
 | `MCP_SERVER_NAME` | `domain-tools` | Name of the injected per-turn MCP server entry (the key under `mcpServers` / `-c mcp_servers.<name>`). | Letters, digits, `_` and `-` only.
-| `ANTHROPIC_API_KEY` | unset | **Production / general use.** Pay-as-you-go API key from the Anthropic Console. |
-| `ANTHROPIC_MODE` | `subscription` | Set to `api` in production so `/readyz` requires `ANTHROPIC_API_KEY` specifically. |
-| `CLAUDE_CODE_OAUTH_TOKEN` | unset | **Local testing only.** Long-lived subscription token from `claude setup-token`. Never deploy it. |
-| `CLAUDE_AUTH_PATH` | `~/.claude.json` | Subscription auth file location (local dev alternative). Used by `/readyz` validation. |
-| `OPENAI_API_KEY` | unset | **`PROVIDER=codex`.** Codex API key. Materialized into `~/.codex/auth.json` at startup (see [Codex provider](#codex-provider)). |
+| `ANTHROPIC_API_KEY` | unset | **`PROVIDER=claude`, required.** Pay-as-you-go API key from the Anthropic Console (`ANTHROPIC_AUTH_TOKEN`, a gateway's bearer, also counts). Without one `/readyz` is 503 and turns fail before the CLI starts: subscription logins are not used (see [Identity model](#identity-model-1x)). |
+| `OPENAI_API_KEY` | unset | **`PROVIDER=codex`, required.** Codex API key. Materialized into `$CODEX_HOME/auth.json` at startup (see [Codex provider](#codex-provider)). |
 | `CLAUDE_TOOLS` | unset | **`PROVIDER=claude`.** Built-in toolset. Unset keeps the CLI's default set; `""` disables every built-in tool (MCP only); otherwise a comma-separated list such as `Read,Glob,Grep`. |
 | `CLAUDE_ALLOWED_TOOLS` | unset | **`PROVIDER=claude`.** Comma-separated tools pre-approved on top of the configured MCP servers, e.g. `WebFetch,Bash(git status:*)`. |
 | `CLAUDE_DISALLOWED_TOOLS` | unset | **`PROVIDER=claude`.** Comma-separated tools denied even if allowed elsewhere (deny beats allow), e.g. one destructive tool of a pre-approved MCP server: `mcp__domain-tools__delete_all`. |
 | `CLAUDE_PERMISSION_MODE` | `dontAsk` | **`PROVIDER=claude`.** `dontAsk` denies anything that would prompt (nobody can answer in a headless sidecar) unless pre-approved. Also accepted: `default`, `acceptEdits`, and — not recommended for a service that runs untrusted prompts — `bypassPermissions` (no checks at all), `plan` (the agent cannot act) and `auto` (needs the CLI's classifier). |
-| `CLAUDE_SETTING_SOURCES` | unset | **`PROVIDER=claude`.** Comma-separated setting sources to load (`user`, `project`, `local`). Unset loads none, so settings, hooks and plugins under the sidecar's `$HOME` or the workspace never apply. |
+| `CLAUDE_SETTING_SOURCES` | unset | **`PROVIDER=claude`.** Comma-separated setting sources to load (`user`, `project`, `local`). Unset loads none, so settings, hooks and plugins under the sidecar's `$HOME` or the workspace never apply. When set, the credentials are pinned over them (see [Identity model](#identity-model-1x)). |
 | `CLAUDE_RESTRICTED` | `false` | **`PROVIDER=claude`.** Opt-in CLI `--restricted` mode: removes code-running tools and WebFetch unless `CLAUDE_TOOLS` names them, confines file tools to the workspace, refuses `bypassPermissions`. |
-| `CODEX_AUTH_PATH` | `$CODEX_HOME/auth.json` | Codex auth-file location, written by `codex login`. Used by `/readyz` and startup materialization. Leave unset: codex itself always uses `$CODEX_HOME/auth.json` (default `~/.codex`). |
 | `CODEX_SANDBOX` | `read-only` | **`PROVIDER=codex`.** Always passed as `codex exec --sandbox` so a `config.toml` cannot loosen it: `read-only`, `workspace-write`, or `danger-full-access`. |
 | `CODEX_ENV_PASSTHROUGH` | unset | **`PROVIDER=codex`.** Comma-separated extra env var names codex may inherit (e.g. a custom model provider's `env_key`). Everything outside the built-in allowlist is withheld. |
 | `LOG_PROMPTS` | `false` | When `true`, do not redact prompt/response bodies in structured logs. Default redacts. Known credentials and credential-shaped strings are scrubbed from every log line either way. CLI diagnostics (`claude.stderr`, `error_detail`) are not redacted by it. |
@@ -59,20 +55,27 @@ OpenTelemetry SDK env reference.
 
 ## Identity model (1.x)
 
-**One Pod = one Anthropic identity.** The `claude` CLI (and the Agent SDK
-that wraps it) accepts any of the following as identity:
+**One Pod = one Anthropic identity, and it is an API key.** The sidecar runs
+the `claude` CLI on `ANTHROPIC_API_KEY` only (or `ANTHROPIC_AUTH_TOKEN`, a
+gateway's bearer). Subscription logins are not used, in production or locally:
 
-| Source | When to use |
-|---|---|
-| `ANTHROPIC_API_KEY` env var | **Production / general use.** Pay-as-you-go API key from the Anthropic Console. |
-| `CLAUDE_CODE_OAUTH_TOKEN` env var | **Local testing only.** Long-lived (1 year) token produced by `claude setup-token`. |
-| `~/.claude.json` file | Local dev alternative — interactive-login OAuth state. Rotates frequently. |
+- `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`) is blanked in the CLI's
+  environment.
+- Without an API credential a turn fails before the CLI starts (a lone
+  `error: sdk_error` frame) and `/readyz` is 503. The CLI would otherwise fall
+  back to whatever subscription login it finds: a `claude /login` in the macOS
+  keychain or under `$CLAUDE_CONFIG_DIR`.
+- With the key set, the CLI uses it ahead of any such login.
+- Loaded settings files (`CLAUDE_SETTING_SOURCES`) apply their `env` over the
+  CLI's environment, so one could blank the key and bring back a subscription
+  login. When any source is loaded, the credentials are therefore pinned in a
+  `--settings` file (flag settings outrank user, project and local ones; `0600`,
+  outside the workspace, removed after the turn — it carries the key).
+- Cloud-provider auth (`CLAUDE_CODE_USE_BEDROCK` / `_VERTEX` / `_FOUNDRY`) is not
+  supported: without `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` turns refuse to
+  start.
 
-`/readyz` returns 200 when **any** of these is present. Set
-`ANTHROPIC_MODE=api` in production so the probe requires the API key
-specifically instead of accepting a leftover local credential.
-
-### Production / general use: `ANTHROPIC_API_KEY`
+### Provisioning `ANTHROPIC_API_KEY`
 
 1. Create an API key in the Anthropic Console (`console.anthropic.com`).
 
@@ -84,52 +87,13 @@ specifically instead of accepting a leftover local credential.
    ```
 
 3. `deploy/k8s/deployment.yaml` loads `ANTHROPIC_API_KEY` from that Secret
-   and sets `ANTHROPIC_MODE=api` on the sidecar container.
+   into the sidecar container.
 
 API keys bill per token, are issued per workspace rather than per person,
 and can be rotated or revoked from the Console without touching a browser
-OAuth flow — which is why they are the only supported credential for
-shared or production deployments.
-
-### Local testing only: `claude setup-token` → env var
-
-The subscription OAuth token spends **personal subscription quota**
-(Pro / Max / Team / Enterprise) and is tied to an individual account.
-Use it to smoke-test locally without burning API credit — never for
-shared or production workloads, and never in a cluster Secret.
-
-1. On a host with a browser and an active Claude subscription, install the
-   CLI:
-
-   ```bash
-   npm install -g @anthropic-ai/claude-code
-   ```
-
-2. Generate a long-lived token:
-
-   ```bash
-   claude setup-token
-   ```
-
-   The command walks through OAuth in your browser and **prints a token to
-   stdout**. The CLI does **not** save it anywhere — copy it now. The token
-   is valid for **one year** and is scoped to inference (no Remote Control).
-
-3. Put it in `.env.local` (gitignored) and drive it with `scripts/smoke.py`
-   or a locally-run sidecar (`AUTH_MODE=subscription` forces this path).
-
-Treat the token like a password — anyone with it can spend your
-subscription quota.
-
-### Alternative (local dev): mount `~/.claude.json`
-
-If you prefer the interactive-login flow, run `claude` once on a host with
-the subscription and make the resulting `~/.claude.json` available to the
-sidecar. The default image sets `CLAUDE_CONFIG_DIR=/var/lib/claude-sidecar/claude`,
-and the CLI then reads `$CLAUDE_CONFIG_DIR/.claude.json` (not `~/.claude.json`) — put
-it there; `/readyz` checks that path too (`CLAUDE_AUTH_PATH` overrides). The OAuth
-state inside that file rotates more often than the `setup-token` output, so plan
-to refresh it on the same cadence as the upstream host.
+OAuth flow. Locally, put the key in `.env.local` (gitignored) for
+`scripts/smoke.py`; a locally-run sidecar reads the environment and `.env`, not
+`.env.local`.
 
 ### Why no API-key multi-tenancy in 1.x
 
@@ -152,32 +116,38 @@ Set `PROVIDER=codex` to run OpenAI's Codex CLI (`@openai/codex`) instead of the
 Claude Agent SDK. The HTTP+SSE contract is identical; only the backend and its
 auth differ.
 
-**Auth — two options:**
-
-| Source | When to use |
-|---|---|
-| `OPENAI_API_KEY` env var | Cluster / general use. |
-| `~/.codex/auth.json` file | Local dev subscription — created by `codex login`. `CODEX_AUTH_PATH` overrides the path. |
+**Auth — an API key only:** `OPENAI_API_KEY`. A ChatGPT login (`codex login`
+with a subscription) is refused.
 
 `codex-cli` does **not** read `OPENAI_API_KEY` at request time — the key alone,
 without the step below, produces `401`s mid-turn. So at startup (FastAPI
 lifespan, when `PROVIDER=codex`) `ensure_codex_auth()` materializes the auth
-file: if `~/.codex/auth.json` is absent and `OPENAI_API_KEY` is set, it runs
+file: if `$CODEX_HOME/auth.json` is absent and `OPENAI_API_KEY` is set, it runs
 `codex login --with-api-key` once to write it. This is a no-op when the file
-already exists (subscription mode) or no key is present. `/readyz` reports not
-ready until `auth.json` exists (a bare `OPENAI_API_KEY` counts only once it has been
+already holds an API key or no key is present. `/readyz` reports not ready until
+`auth.json` holds an API key (a bare `OPENAI_API_KEY` counts only once it has been
 materialized — check the `codex.auth` startup log if the pod stays unready). The
-file lives at `$CODEX_HOME/auth.json` (default `~/.codex/auth.json`), which is also
-where the sidecar looks unless `CODEX_AUTH_PATH` points elsewhere.
+file lives at `$CODEX_HOME/auth.json` (default `~/.codex/auth.json`): the one file
+`codex login` writes and `codex exec` reads, so startup, `/readyz` and the turn check
+all look at it (the former `CODEX_AUTH_PATH` override is gone — it let startup check
+one file while `codex login` overwrote another).
 
-In k8s the container filesystem is ephemeral, so a `codex login`-created
-`auth.json` is lost when the Pod is recreated. Either set `OPENAI_API_KEY`
-(materialized at startup when `auth.json` is absent — with an emptyDir
-`CODEX_HOME` the file survives in-place container restarts, so after rotating the
-key recreate the Pod or delete `auth.json`) or copy `auth.json` from a Secret into
-a writable `CODEX_HOME` with an init container (see `deploy/k8s/deployment.yaml`, Option B). Do not mount the
-Secret over `~/.codex` itself: codex writes session files and refreshed OAuth
-tokens there, and a read-only mount breaks both.
+A ChatGPT login in `$CODEX_HOME/auth.json` is never used:
+
+- Startup leaves it as it is (`codex.auth_not_api_key` warning) and `/readyz`
+  stays 503.
+- A turn fails before codex starts (a lone `error: sdk_error` frame).
+- Every `codex exec` also runs with `-c forced_login_method="api"` and
+  `-c cli_auth_credentials_store="file"`, so codex itself refuses one and never
+  reads a login from the OS keyring. The sidecar checks first because codex
+  deletes a login it refuses.
+- On a developer machine, give the sidecar a `CODEX_HOME` of its own: the
+  default `~/.codex` usually holds your own `codex login`, which the sidecar
+  neither uses nor touches.
+
+In k8s, with an emptyDir `CODEX_HOME` the materialized file survives in-place
+container restarts: after rotating the key, recreate the Pod or delete
+`auth.json`.
 
 **How the runner invokes codex:** each turn runs
 `codex exec --json --skip-git-repo-check --sandbox <CODEX_SANDBOX> -- -`
@@ -252,8 +222,9 @@ to stdin and closes it.
   `CODEX_ENV_PASSTHROUGH` (those names are also blanked for the `claude` provider's
   CLI). `BEARER_SECRET` and provider API keys are withheld; auth comes from
   `CODEX_HOME/auth.json` (env credentials such as `CODEX_API_KEY` only if passed
-  through). `/readyz` therefore requires `auth.json` (or a passed-through env
-  credential): a bare `OPENAI_API_KEY` counts once startup has materialized it.
+  through). `/readyz` therefore requires an API-key `auth.json` (or, without one, a
+  passed-through env credential): a bare `OPENAI_API_KEY` counts once startup has
+  materialized it.
 - **Scope of the isolation:** this hides secrets from the CLI's *environment*
   only. The CLIs and their tools run as the sidecar's uid, so a tool that can run
   commands can still read `/proc/<sidecar pid>/environ`, other turns' MCP config
@@ -363,7 +334,7 @@ that opens a prompt-injection vector where the model invents IDs.
 | Endpoint | Auth | Purpose |
 |---|---|---|
 | `/healthz` | none | Liveness — process responding. |
-| `/readyz` | none | Readiness — the provider's CLI (the SDK's bundled `claude`, else `claude` on PATH; `codex` on PATH when `PROVIDER=codex`) **and** a matching identity present. 503 with `detail` when not ready. |
+| `/readyz` | none | Readiness — the provider's CLI (the SDK's bundled `claude`, else `claude` on PATH; `codex` on PATH when `PROVIDER=codex`) **and** its API credential (claude: `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN`; codex: an API-key `auth.json`). 503 with `detail` when not ready. |
 | `/metrics` | none | Prometheus text format with seven collectors. |
 
 Metrics:

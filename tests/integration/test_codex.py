@@ -1,6 +1,9 @@
 """The codex runner against real processes: stdin prompt, process-group kill, resume binding."""
 
 import json
+import urllib.error
+import urllib.request
+from pathlib import Path
 
 import pytest
 
@@ -55,6 +58,31 @@ def test_prompt_reaches_codex_on_stdin_and_transient_errors_are_tolerated(
     assert argv[-2:] == ["--", "-"]
     assert "--last hello" not in argv
     assert 'prompt="--last hello"' in messages
+
+
+def test_a_chatgpt_login_is_refused_and_left_intact(
+    start_sidecar: StartSidecar, tmp_path: Path
+) -> None:
+    # codex itself would refuse it under forced_login_method, deleting it on the way.
+    codex_home = tmp_path / "codex-home"
+    codex_home.mkdir()
+    chatgpt = '{"auth_mode": "chatgpt", "OPENAI_API_KEY": null, "tokens": {"access_token": "t"}}'
+    (codex_home / "auth.json").write_text(chatgpt)
+    srv = start_sidecar(
+        provider="codex", CODEX_HOME=str(codex_home), OPENAI_API_KEY="sk-fake-not-registered"
+    )
+
+    ready = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with pytest.raises(urllib.error.HTTPError) as exc_info:
+        ready.open(f"http://127.0.0.1:{srv.port}/readyz", timeout=5)
+    assert exc_info.value.code == 503
+    r = converse(srv.port, "k-chatgpt")
+
+    assert r.event_names == ["error"]
+    assert r.events[0][1]["code"] == "sdk_error"
+    assert "no API key" in r.events[0][1]["message"]
+    assert not [m for _pid, m in srv.fake_log_lines() if m.startswith("start")]  # never ran
+    assert (codex_home / "auth.json").read_text() == chatgpt  # not overwritten at startup
 
 
 def test_timeout_kills_codex_and_the_rest_of_its_process_group(

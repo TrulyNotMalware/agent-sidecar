@@ -32,7 +32,8 @@ class Settings(BaseSettings):
     # >= 1: with 0, sse-starlette cancels streams at SIGTERM before a frame can be sent.
     shutdown_grace_sec: int = Field(default=10, ge=1)
 
-    anthropic_mode: Literal["subscription", "api"] = "subscription"
+    # The claude CLI's credential (ANTHROPIC_AUTH_TOKEN, a gateway's bearer, also works);
+    # turns fail without one: subscription logins are not used.
     anthropic_api_key: SecretStr | None = None
 
     workspace_root: Path = Path("/var/lib/claude-sidecar/sessions")
@@ -41,7 +42,6 @@ class Settings(BaseSettings):
     mcp_server_url: str | None = None
     # Name of the per-turn MCP server entry; its tools appear as mcp__<name>__<tool>.
     mcp_server_name: str = Field(default="domain-tools", pattern=r"^[A-Za-z0-9_-]+$")
-    claude_auth_path: Path | None = None  # defaults to ~/.claude.json at check time
 
     # Claude agent policy (PROVIDER=claude). CLAUDE_TOOLS unset keeps the CLI's default
     # built-in toolset; "" disables all built-ins; otherwise a comma-separated list.
@@ -59,8 +59,7 @@ class Settings(BaseSettings):
     # file tools confined to the workspace, bypassPermissions refused. Opt-in.
     claude_restricted: bool = False
 
-    # Codex (PROVIDER=codex) — auth state written by `codex login`
-    codex_auth_path: Path | None = None  # defaults to ~/.codex/auth.json at check time
+    # Codex (PROVIDER=codex): auth is $CODEX_HOME/auth.json, from OPENAI_API_KEY at startup.
     # Always passed as `codex exec --sandbox`, so a config.toml cannot loosen it.
     codex_sandbox: CodexSandbox = "read-only"
     # Comma-separated env var names passed to codex on top of the built-in allowlist

@@ -73,15 +73,16 @@ Optional per-request fields: `tokenStreaming` (token-level `text` deltas, claude
     | <------------------------------------ |                              |
 ```
 
-- **Identity:** 1 Pod = 1 Anthropic identity. **Production / general use must authenticate with `ANTHROPIC_API_KEY`.** The subscription OAuth token (`claude setup-token` → `CLAUDE_CODE_OAUTH_TOKEN`) is for **local testing only** — see [Identity model](docs/operations.md#identity-model-1x).
+- **Identity:** 1 Pod = 1 Anthropic identity, **authenticated with an API key only** (`ANTHROPIC_API_KEY`; codex: `OPENAI_API_KEY`). Subscription logins are refused — see [Identity model](docs/operations.md#identity-model-1x).
 - **Concurrency:** global `MAX_CONCURRENT` cap + per-`X-User-Id` + per-`sessionKey` gates.
 - **Workspace:** `sessionKey` hashed to a sub-dir for resume; `mode=stateless` uses an ephemeral temp dir.
 
 ## Configuration
 
-> **Auth policy:** all real deployments must use `ANTHROPIC_API_KEY` (pay-as-you-go API).
-> The subscription OAuth token (`CLAUDE_CODE_OAUTH_TOKEN`, from `claude setup-token`) is
-> supported **for local testing only** — never ship it to a cluster.
+> **Auth policy:** API keys only — `ANTHROPIC_API_KEY` (pay-as-you-go API), or
+> `OPENAI_API_KEY` for codex. Subscription logins (`CLAUDE_CODE_OAUTH_TOKEN`, a
+> `claude` / `codex` login) are refused, locally too: without a key `/readyz` is 503;
+> claude turns then fail before the CLI starts, and so do codex turns on a ChatGPT login.
 
 All via environment variables. Key ones:
 
@@ -130,14 +131,8 @@ openapi.yaml              # the contract — source of truth
 .venv/bin/python -m pytest          # unit tests
 .venv/bin/ruff format --check . && .venv/bin/ruff check .   # format + lint
 .venv/bin/mypy                      # types (strict)
-.venv/bin/python scripts/smoke.py   # manual e2e (uses real Claude quota)
-```
-
-Smoke-test each auth path in isolation with `AUTH_MODE`:
-
-```bash
-AUTH_MODE=subscription .venv/bin/python scripts/smoke.py   # CLAUDE_CODE_OAUTH_TOKEN only
-AUTH_MODE=api .venv/bin/python scripts/smoke.py            # ANTHROPIC_API_KEY only
+.venv/bin/python scripts/smoke.py   # manual e2e on ANTHROPIC_API_KEY (spends API credit)
+PROVIDER=codex .venv/bin/python scripts/smoke.py   # codex on OPENAI_API_KEY
 ```
 
 ## License
@@ -219,15 +214,16 @@ SSE 이벤트 순서: `session` → 0..N개 `text` / `tool_use` / `tool_result` 
     | <------------------------------------- |                            |
 ```
 
-- **인증**: 1 Pod = 1 Anthropic 신원. **프로덕션·일반 사용은 반드시 `ANTHROPIC_API_KEY`로 인증**합니다. 구독 OAuth 토큰(`claude setup-token` → `CLAUDE_CODE_OAUTH_TOKEN`)은 **로컬 테스트 전용** — 자세한 내용은 [Identity model](docs/operations.md#identity-model-1x)
+- **인증**: 1 Pod = 1 Anthropic 신원, **API 키로만 인증**합니다(`ANTHROPIC_API_KEY`, codex는 `OPENAI_API_KEY`). 구독 로그인은 거부합니다 — 자세한 내용은 [Identity model](docs/operations.md#identity-model-1x)
 - **동시성**: 글로벌 `MAX_CONCURRENT` + per-`X-User-Id` + per-`sessionKey` 게이트
 - **워크스페이스**: `sessionKey`를 해시해 sub-dir로 격리 (resume 가능). `mode=stateless`는 임시 디렉토리 사용 후 자동 정리
 
 ## 설정
 
-> **인증 정책:** 실제 배포는 전부 `ANTHROPIC_API_KEY`(pay-as-you-go API)를 사용해야 합니다.
-> 구독 OAuth 토큰(`claude setup-token`으로 만드는 `CLAUDE_CODE_OAUTH_TOKEN`)은
-> **로컬 테스트 전용**입니다 — 클러스터에 절대 배포하지 마세요.
+> **인증 정책:** API 키만 씁니다 — `ANTHROPIC_API_KEY`(pay-as-you-go API), codex는
+> `OPENAI_API_KEY`. 구독 로그인(`CLAUDE_CODE_OAUTH_TOKEN`, `claude`·`codex` 로그인)은
+> 로컬에서도 거부합니다: 키가 없으면 `/readyz`가 503이고, claude 턴은 CLI를 띄우기 전에
+> 실패합니다. codex도 ChatGPT 로그인이면 codex를 띄우기 전에 실패합니다.
 
 모두 환경 변수로. 핵심:
 
@@ -276,14 +272,8 @@ openapi.yaml              # 계약 — source of truth
 .venv/bin/python -m pytest          # unit 테스트
 .venv/bin/ruff format --check . && .venv/bin/ruff check .   # 포맷 + lint
 .venv/bin/mypy                      # 타입 (strict)
-.venv/bin/python scripts/smoke.py   # 수동 e2e (실제 Claude quota 소비)
-```
-
-`AUTH_MODE`로 인증 경로를 하나씩 격리해서 스모크 테스트할 수 있습니다:
-
-```bash
-AUTH_MODE=subscription .venv/bin/python scripts/smoke.py   # CLAUDE_CODE_OAUTH_TOKEN만 사용
-AUTH_MODE=api .venv/bin/python scripts/smoke.py            # ANTHROPIC_API_KEY만 사용
+.venv/bin/python scripts/smoke.py   # 수동 e2e, ANTHROPIC_API_KEY 사용 (API 크레딧 소비)
+PROVIDER=codex .venv/bin/python scripts/smoke.py   # codex, OPENAI_API_KEY 사용
 ```
 
 ## 라이선스

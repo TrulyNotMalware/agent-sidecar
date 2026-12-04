@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from sidecar import codex_runner
-from sidecar.codex_runner import CodexPolicy, ensure_codex_auth, run_turn
+from sidecar.codex_runner import CodexPolicy, codex_api_key_auth, ensure_codex_auth, run_turn
 from sidecar.errors import ApiError, ErrorCode
 from sidecar.events import (
     DoneEvent,
@@ -19,7 +19,29 @@ from sidecar.events import (
     TurnSpec,
 )
 
-BASE_CMD = ["codex", "exec", "--json", "--skip-git-repo-check", "--sandbox", "read-only"]
+# The config overrides of every run: codex may authenticate with an API key only.
+LOGIN_OVERRIDES = ['forced_login_method="api"', 'cli_auth_credentials_store="file"']
+BASE_CMD = [
+    *("codex", "exec", "--json", "--skip-git-repo-check", "--sandbox", "read-only"),
+    *("-c", LOGIN_OVERRIDES[0], "-c", LOGIN_OVERRIDES[1]),
+]
+# What `codex login --with-api-key` / a ChatGPT `codex login` write (codex 0.172).
+API_KEY_AUTH = '{"auth_mode": "apikey", "OPENAI_API_KEY": "sk-test"}'
+CHATGPT_AUTH = '{"auth_mode": "chatgpt", "OPENAI_API_KEY": null, "tokens": {"access_token": "t"}}'
+
+
+@pytest.fixture(autouse=True)
+def _codex_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """An empty CODEX_HOME: run_turn checks its auth.json, never the developer's ~/.codex."""
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    return home
+
+
+def _overrides(cmd: list[str]) -> list[str]:
+    """The `-c key=value` config overrides on a codex argv."""
+    return [cmd[i + 1] for i, arg in enumerate(cmd) if arg == "-c"]
 
 
 class _Pipe:
@@ -225,9 +247,9 @@ async def test_system_prompt_is_the_new_sessions_developer_instructions(
     await _collect(TurnSpec(prompt="hi", system_prompt='Be "brief".\nNo tables.'))
 
     cmd = calls["cmd"]
-    override = cmd[cmd.index("-c") + 1]
+    override = next(o for o in _overrides(cmd) if o.startswith("developer_instructions="))
     assert tomllib.loads(override) == {"developer_instructions": 'Be "brief".\nNo tables.'}
-    assert cmd.index("-c") < cmd.index("--")
+    assert cmd.index(override) < cmd.index("--")
     assert proc.stdin.data == b"hi"  # the prompt alone
 
 
@@ -240,8 +262,8 @@ async def test_resume_passes_the_system_prompt_again(monkeypatch: pytest.MonkeyP
     await _collect(TurnSpec(prompt="hi", system_prompt="SYS", resume_session_id="sess-1"))
 
     cmd = calls["cmd"]
-    assert cmd[cmd.index("-c") + 1] == 'developer_instructions="SYS"'
-    assert cmd.index("-c") < cmd.index("resume")
+    assert 'developer_instructions="SYS"' in _overrides(cmd)
+    assert cmd.index('developer_instructions="SYS"') < cmd.index("resume")
     assert proc.stdin.data == b"hi"
 
 
@@ -254,7 +276,7 @@ async def test_a_too_long_system_prompt_is_not_repeated_on_resume(
 
     await _collect(TurnSpec(prompt="hi", system_prompt="S" * 100, resume_session_id="sess-1"))
 
-    assert "-c" not in calls["cmd"]
+    assert _overrides(calls["cmd"]) == LOGIN_OVERRIDES  # nothing turn-specific
     assert proc.stdin.data == b"hi"  # the first turn's copy is in the thread already
 
 
@@ -267,7 +289,7 @@ async def test_a_system_prompt_too_long_for_argv_goes_with_the_prompt(
 
     await _collect(TurnSpec(prompt="hi", system_prompt="S" * 100))
 
-    assert "-c" not in calls["cmd"]
+    assert _overrides(calls["cmd"]) == LOGIN_OVERRIDES  # nothing turn-specific
     assert proc.stdin.data == b"S" * 100 + b"\n\nhi"
 
 
@@ -590,7 +612,7 @@ async def test_without_mcp_override_no_config_flags_and_no_token_env(
 
     await _collect()
 
-    assert "-c" not in calls["cmd"]
+    assert _overrides(calls["cmd"]) == LOGIN_OVERRIDES  # nothing turn-specific
     assert "SIDECAR_MCP_TURN_TOKEN" not in calls["kwargs"]["env"]
 
 
@@ -665,6 +687,67 @@ async def test_group_is_killed_when_sigterm_is_ignored(monkeypatch: pytest.Monke
     assert proc.signals == [signal.SIGTERM, signal.SIGKILL]
 
 
+@pytest.mark.parametrize(
+    "content",
+    [
+        CHATGPT_AUTH,
+        '{"OPENAI_API_KEY": null, "tokens": {"access_token": "t"}}',  # no auth_mode
+        "not json",
+    ],
+)
+async def test_a_chatgpt_login_fails_the_turn_before_codex_starts(
+    monkeypatch: pytest.MonkeyPatch, _codex_home: Path, content: str
+) -> None:
+    # codex itself would refuse it under forced_login_method, but delete it first.
+    (_codex_home / "auth.json").write_text(content)
+
+    async def unexpected_exec(*cmd: str, **kwargs: object) -> FakeProc:
+        raise AssertionError("codex must not start on a ChatGPT login")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", unexpected_exec)
+
+    with pytest.raises(ApiError) as exc_info:
+        await _collect()
+    assert exc_info.value.code == ErrorCode.SDK_ERROR
+    assert exc_info.value.message == codex_runner.NOT_AN_API_KEY_LOGIN
+    assert (_codex_home / "auth.json").read_text() == content
+
+
+async def test_an_api_key_login_runs_the_turn(
+    monkeypatch: pytest.MonkeyPatch, _codex_home: Path
+) -> None:
+    (_codex_home / "auth.json").write_text(API_KEY_AUTH)
+    calls = _install(monkeypatch, FakeProc([COMPLETED]))
+
+    await _collect()
+
+    assert calls["cmd"] == [*BASE_CMD, "--", "-"]
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        (API_KEY_AUTH, True),
+        ('{"OPENAI_API_KEY": "sk-test"}', True),  # no auth_mode: a key and no tokens
+        ('{"auth_mode": "apikey"}', False),  # codex: "API key auth is missing a key"
+        ('{"auth_mode": "apikey", "OPENAI_API_KEY": ""}', False),
+        ('{"auth_mode": "apikey", "OPENAI_API_KEY": null}', False),
+        ('{"auth_mode": "apikey", "OPENAI_API_KEY": 42}', False),
+        ('{"auth_mode": "chatgpt", "OPENAI_API_KEY": "sk-test"}', False),
+        (CHATGPT_AUTH, False),
+        ('{"auth_mode": "chatgptAuthTokens"}', False),
+        ('{"OPENAI_API_KEY": "sk-test", "tokens": {"access_token": "t"}}', False),
+        ("[]", False),
+        ("not json", False),
+    ],
+)
+def test_codex_api_key_auth(tmp_path: Path, content: str, *, expected: bool) -> None:
+    auth = tmp_path / "auth.json"
+    assert codex_api_key_auth(auth) is None  # no file
+    auth.write_text(content)
+    assert codex_api_key_auth(auth) is expected
+
+
 async def test_closing_the_runner_early_terminates_the_process(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -687,36 +770,53 @@ class _FakeLoginProc:
     async def communicate(self, payload: bytes | None = None) -> tuple[bytes, bytes]:
         self.stdin_payload = payload
         if self.returncode == 0 and self._auth_path is not None:
-            self._auth_path.write_text("{}")
+            self._auth_path.write_text(API_KEY_AUTH)
         return b"", b""
 
 
 async def test_ensure_codex_auth_noop_when_auth_file_exists(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, _codex_home: Path
 ) -> None:
-    auth = tmp_path / "auth.json"
-    auth.write_text("{}")
+    auth = _codex_home / "auth.json"
+    auth.write_text(API_KEY_AUTH)
 
     async def unexpected_exec(*cmd: str, **kwargs: object) -> _FakeLoginProc:
         raise AssertionError("login must not be spawned when auth.json exists")
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", unexpected_exec)
 
-    assert await ensure_codex_auth(auth) is True
+    assert await ensure_codex_auth() is True
+
+
+async def test_ensure_codex_auth_leaves_a_chatgpt_login_alone(
+    monkeypatch: pytest.MonkeyPatch, _codex_home: Path
+) -> None:
+    # Not overwritten (it may be a developer's own ~/.codex login), and not ready.
+    auth = _codex_home / "auth.json"
+    auth.write_text(CHATGPT_AUTH)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+
+    async def unexpected_exec(*cmd: str, **kwargs: object) -> _FakeLoginProc:
+        raise AssertionError("login must not overwrite another login")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", unexpected_exec)
+
+    assert await ensure_codex_auth() is False
+    assert auth.read_text() == CHATGPT_AUTH
 
 
 async def test_ensure_codex_auth_false_without_key(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, _codex_home: Path
 ) -> None:
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
 
-    assert await ensure_codex_auth(tmp_path / "auth.json") is False
+    assert await ensure_codex_auth() is False
 
 
 async def test_ensure_codex_auth_registers_key_via_login(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, _codex_home: Path
 ) -> None:
-    auth = tmp_path / "auth.json"
+    auth = _codex_home / "auth.json"
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
     proc = _FakeLoginProc(returncode=0, auth_path=auth)
     calls: dict[str, Any] = {}
@@ -727,13 +827,16 @@ async def test_ensure_codex_auth_registers_key_via_login(
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
 
-    assert await ensure_codex_auth(auth) is True
-    assert calls["cmd"] == ["codex", "login", "--with-api-key"]
+    assert await ensure_codex_auth() is True
+    assert calls["cmd"] == [
+        *("codex", "-c", 'cli_auth_credentials_store="file"'),
+        *("login", "--with-api-key"),
+    ]
     assert proc.stdin_payload == b"sk-test"
 
 
 async def test_ensure_codex_auth_false_when_login_fails(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, _codex_home: Path
 ) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
     proc = _FakeLoginProc(returncode=1)
@@ -743,11 +846,11 @@ async def test_ensure_codex_auth_false_when_login_fails(
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
 
-    assert await ensure_codex_auth(tmp_path / "auth.json") is False
+    assert await ensure_codex_auth() is False
 
 
 async def test_ensure_codex_auth_false_when_codex_is_missing(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, _codex_home: Path
 ) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
 
@@ -756,7 +859,25 @@ async def test_ensure_codex_auth_false_when_codex_is_missing(
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", missing)
 
-    assert await ensure_codex_auth(tmp_path / "auth.json") is False
+    assert await ensure_codex_auth() is False
+
+
+async def test_ensure_codex_auth_checks_the_file_codex_login_writes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, _codex_home: Path
+) -> None:
+    # `codex login` always writes $CODEX_HOME/auth.json: a ChatGPT login there is
+    # what startup must see, whatever else is configured, or it would be overwritten.
+    (_codex_home / "auth.json").write_text(CHATGPT_AUTH)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("CODEX_AUTH_PATH", str(tmp_path / "elsewhere.json"))  # ignored now
+
+    async def unexpected_exec(*cmd: str, **kwargs: object) -> _FakeLoginProc:
+        raise AssertionError("login must not overwrite another login")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", unexpected_exec)
+
+    assert await ensure_codex_auth() is False
+    assert (_codex_home / "auth.json").read_text() == CHATGPT_AUTH
 
 
 async def test_group_is_swept_after_codex_exits_on_its_own(monkeypatch: pytest.MonkeyPatch) -> None:

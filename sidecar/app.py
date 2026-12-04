@@ -102,7 +102,7 @@ def create_app() -> FastAPI:
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await asyncio.to_thread(_prepare_filesystem, settings)
         if settings.provider == "codex":
-            authed = await ensure_codex_auth(settings.codex_auth_path)
+            authed = await ensure_codex_auth()
             log.info("codex.auth", materialized=authed)
         app.state.admission = Admission(settings.max_concurrent)
         try:

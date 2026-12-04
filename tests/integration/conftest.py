@@ -72,6 +72,8 @@ def start_sidecar(tmp_path: Path) -> Iterator[StartSidecar]:
             PYTHONPATH=str(ROOT),
             PYTHONUNBUFFERED="1",
             BEARER_SECRET=BEARER,
+            # Turns refuse to start the claude CLI without an API credential.
+            ANTHROPIC_API_KEY="sk-ant-fake-integration-key",
             BIND="127.0.0.1",
             PORT=str(port),
             WORKSPACE_ROOT=str(workspace),
