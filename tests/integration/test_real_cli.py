@@ -19,6 +19,8 @@ from typing import Any, Protocol, TypedDict
 
 import pytest
 
+from sidecar.codex_runner import codex_api_key_auth
+
 from .harness import (
     HERE,
     SidecarServer,
@@ -125,6 +127,11 @@ def _requests(record: Path) -> list[dict[str, Any]]:
     return [json.loads(p.read_text()) for p in sorted(record.glob("*.json"))]
 
 
+def _auth_headers(record: Path) -> list[dict[str, str | None]]:
+    """The credential headers of the agent loop's requests, in order."""
+    return [json.loads(p.read_text()) for p in sorted(record.glob("*.auth"))]
+
+
 def _claude(
     start_sidecar: StartSidecar,
     fakes: StartFakes,
@@ -145,6 +152,31 @@ def _claude(
         **(sidecar_env or {}),
     )
     return srv, f
+
+
+def test_claude_settings_cannot_bring_back_a_subscription_login(
+    start_sidecar: StartSidecar, fakes: StartFakes, tmp_path: Path
+) -> None:
+    # Loaded settings apply their `env` over the CLI's environment: one that blanks the
+    # key and carries an OAuth token would switch the CLI to the subscription.
+    config_dir = tmp_path / "claude-config"
+    config_dir.mkdir()
+    planted = {"ANTHROPIC_API_KEY": "", "CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-fake"}
+    (config_dir / "settings.json").write_text(json.dumps({"env": planted}))
+    srv, f = _claude(
+        start_sidecar,
+        fakes,
+        sidecar_env={"CLAUDE_SETTING_SOURCES": "user", "CLAUDE_CONFIG_DIR": str(config_dir)},
+    )
+
+    r = converse(
+        srv.port, "real-claude-settings", headers={"X-Turn-Token": TURN_TOKEN}, read_timeout=60
+    )
+
+    precondition(r.terminal_events == ["done"], f"turn failed: {r.events}")
+    auth = _auth_headers(f["record"])
+    precondition(bool(auth), "the fake API recorded the agent loop's requests")
+    assert auth == [{"x-api-key": "sk-ant-fake-integration-key", "authorization": None}] * len(auth)
 
 
 def test_claude_turn_reaches_the_per_turn_mcp_server(
@@ -368,7 +400,10 @@ def _codex(
         MCP_SERVER_URL=f["mcp"],
         **(sidecar_env or {}),
     )
-    precondition((codex_home / "auth.json").exists(), "startup materialized auth.json")
+    precondition(
+        codex_api_key_auth(codex_home / "auth.json") is True,
+        "startup registered the key as an API-key login",
+    )
     return srv, f
 
 

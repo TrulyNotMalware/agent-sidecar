@@ -44,13 +44,10 @@ def codex_home() -> Path:
     return Path(configured) if configured else Path.home() / ".codex"
 
 
-def codex_auth_file(configured: Path | None = None) -> Path:
-    """Where codex keeps auth.json: CODEX_AUTH_PATH if set, else $CODEX_HOME (~/.codex).
-
-    `codex login` writes, and `codex exec` reads, $CODEX_HOME/auth.json; the sidecar's
-    readiness check and startup materialization must look at the same file.
-    """
-    return configured if configured is not None else codex_home() / "auth.json"
+def codex_auth_file() -> Path:
+    """$CODEX_HOME/auth.json: `codex login` writes, and `codex exec` reads, this file,
+    so readiness, startup materialization and the turn check look at nothing else."""
+    return codex_home() / "auth.json"
 
 
 def codex_session_files(session_ids: Iterable[str]) -> list[Path]:
@@ -67,24 +64,64 @@ def codex_session_files(session_ids: Iterable[str]) -> list[Path]:
     return found
 
 
-async def ensure_codex_auth(auth_path: Path | None = None) -> bool:
+# codex may authenticate with an API key only. forced_login_method makes codex refuse a
+# ChatGPT login (and delete it: run_turn refuses one before codex sees it, so a
+# developer's own ~/.codex login is not lost); the file store keeps codex to the
+# auth.json the sidecar checked, not a login in the OS keyring.
+_FILE_CREDENTIAL_STORE = ("-c", 'cli_auth_credentials_store="file"')
+_API_KEY_LOGIN_ONLY = ("-c", 'forced_login_method="api"', *_FILE_CREDENTIAL_STORE)
+NOT_AN_API_KEY_LOGIN = (
+    "codex's auth.json holds no API key (a ChatGPT login, or a file it cannot read): set "
+    "OPENAI_API_KEY and give the sidecar a CODEX_HOME of its own"
+)
+
+
+def codex_api_key_auth(path: Path) -> bool | None:
+    """Whether the auth.json at `path` holds an API key: None when there is none, False
+    for any other login (ChatGPT tokens) and for a file that cannot be read as one.
+
+    `codex login --with-api-key` writes {"auth_mode": "apikey", "OPENAI_API_KEY": ...};
+    a ChatGPT login writes its tokens. A key is required either way (codex refuses
+    "apikey" without one); without "auth_mode", a key and no tokens count.
+    """
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    key = data.get("OPENAI_API_KEY")
+    if not isinstance(key, str) or not key:
+        return False
+    mode = data.get("auth_mode")
+    return mode == "apikey" if mode is not None else not data.get("tokens")
+
+
+async def ensure_codex_auth() -> bool:
     """Materialize the codex auth state from OPENAI_API_KEY.
 
     codex-cli does not send OPENAI_API_KEY from the environment at request
     time; the key must be registered once via `codex login --with-api-key`,
-    which writes ~/.codex/auth.json. No-op when the auth file already exists
-    (subscription mode) or no key is present. Returns True when an auth file
-    is available afterwards.
+    which writes $CODEX_HOME/auth.json. No-op when auth.json already holds an
+    API key or no key is present. Another login there (ChatGPT) is left as it
+    is, never overwritten: turns refuse it. Returns True when auth.json holds
+    an API key afterwards.
     """
-    path = codex_auth_file(auth_path)
-    if await asyncio.to_thread(path.exists):
-        return True
+    path = codex_auth_file()
+    existing = await asyncio.to_thread(codex_api_key_auth, path)
+    if existing is not None:
+        if not existing:
+            log.warning("codex.auth_not_api_key", path=str(path))
+        return existing
     key = os.environ.get("OPENAI_API_KEY")
     if not key:
         return False
     try:
         proc = await asyncio.create_subprocess_exec(
             "codex",
+            *_FILE_CREDENTIAL_STORE,
             "login",
             "--with-api-key",
             stdin=asyncio.subprocess.PIPE,
@@ -99,7 +136,7 @@ async def ensure_codex_auth(auth_path: Path | None = None) -> bool:
     except TimeoutError:
         await _terminate(proc)
         return False
-    return proc.returncode == 0 and await asyncio.to_thread(path.exists)
+    return proc.returncode == 0 and await asyncio.to_thread(codex_api_key_auth, path) is True
 
 
 # codex and the shell commands the model runs inherit only these. The sidecar's own
@@ -185,8 +222,9 @@ def _invocation(
 ) -> _Invocation:
     # Session workspaces are plain scratch dirs; without the flag `codex exec`
     # refuses to run outside a trusted git repository. --sandbox is always explicit
-    # so a config.toml cannot change the sandbox mode.
+    # so a config.toml cannot change the sandbox mode, nor the login method.
     cmd = ["codex", "exec", "--json", "--skip-git-repo-check", "--sandbox", policy.sandbox]
+    cmd += _API_KEY_LOGIN_ONLY
     if spec.ephemeral:
         cmd.append("--ephemeral")  # stateless: no rollout that could be resumed later
     if spec.model is not None:
@@ -256,8 +294,13 @@ async def run_turn(
     task iterating this generator once; the process group is then terminated.
     `spec.mcp_config_path` is unused: static MCP servers are claude-only, codex reads
     its own config.toml.
+
+    A ChatGPT login in $CODEX_HOME/auth.json fails the turn before codex starts
+    (NOT_AN_API_KEY_LOGIN).
     """
     policy = CodexPolicy() if policy is None else policy
+    if await asyncio.to_thread(codex_api_key_auth, codex_auth_file()) is False:
+        raise ApiError(ErrorCode.SDK_ERROR, NOT_AN_API_KEY_LOGIN)
     async with contextlib.AsyncExitStack() as cleanup:
         schema_path = None
         if spec.output_schema is not None:

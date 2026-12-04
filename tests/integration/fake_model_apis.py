@@ -29,6 +29,7 @@ import json
 import os
 import sys
 import threading
+from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -58,9 +59,14 @@ USAGE_OPENAI = {
 }
 
 
-def _record(raw: bytes) -> None:
+def _record(raw: bytes, headers: Message | None = None) -> None:
+    """Keep a request body (NN.json) and, if given, its credential headers (NN.auth)."""
     with _lock:
-        (RECORD / f"{next(_counter):02d}.json").write_bytes(raw)
+        n = next(_counter)
+        (RECORD / f"{n:02d}.json").write_bytes(raw)
+        if headers is not None:
+            auth = {name: headers.get(name) for name in ("x-api-key", "authorization")}
+            (RECORD / f"{n:02d}.auth").write_text(json.dumps(auth))
 
 
 def _sse(name: str, data: dict[str, Any]) -> str:
@@ -242,7 +248,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _anthropic(self, raw: bytes, body: dict[str, Any]) -> None:
         if body.get("tools"):  # the agent loop (side requests, e.g. a title, have none)
-            _record(raw)
+            _record(raw, self.headers)
             if ERROR_STATUS:
                 self._error(ERROR_STATUS)
                 return

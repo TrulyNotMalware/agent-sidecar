@@ -6,7 +6,8 @@ from pathlib import Path
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 
-from ..codex_runner import codex_auth_file
+from ..claude_runner import ClaudePolicy, has_api_credential
+from ..codex_runner import codex_api_key_auth, codex_auth_file
 from ..config import Settings
 from ..deps import SettingsDep
 from ..models import HealthStatus
@@ -36,16 +37,17 @@ def _readyz_checks(settings: Settings) -> list[str]:
             failures.append("codex binary not found on PATH")
         if not _codex_identity_ready(settings):
             failures.append(
-                "no codex identity (run `codex login`, or set OPENAI_API_KEY so startup "
-                "materializes ~/.codex/auth.json — check the codex.auth startup log)"
+                "no codex API key (set OPENAI_API_KEY so startup writes $CODEX_HOME/auth.json; "
+                "a ChatGPT login or an unreadable file there is refused — check the "
+                "codex.auth startup log)"
             )
     else:
         if not _binary_ready():
             failures.append("claude CLI not found (neither bundled with the SDK nor on PATH)")
         if not _identity_ready(settings):
             failures.append(
-                "no anthropic identity (set ANTHROPIC_API_KEY, or for local testing "
-                "CLAUDE_CODE_OAUTH_TOKEN / a .claude.json in CLAUDE_CONFIG_DIR or ~)"
+                "no anthropic API key (set ANTHROPIC_API_KEY or, for a gateway, "
+                "ANTHROPIC_AUTH_TOKEN; subscription logins are not used)"
             )
     return failures
 
@@ -66,17 +68,8 @@ def _claude_cli_path() -> str | None:
 
 
 def _identity_ready(settings: Settings) -> bool:
-    """True if the claude CLI will be able to authenticate."""
-    if settings.anthropic_mode == "api":
-        return bool(settings.anthropic_api_key) or bool(os.environ.get("ANTHROPIC_API_KEY"))
-    if os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
-        return True
-    if os.environ.get("ANTHROPIC_API_KEY"):
-        return True
-    # With CLAUDE_CONFIG_DIR set (as in the image) the CLI keeps .claude.json there.
-    config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
-    default = Path(config_dir) / ".claude.json" if config_dir else Path.home() / ".claude.json"
-    return (settings.claude_auth_path or default).exists()
+    """True if the claude CLI has an API credential: turns fail without one."""
+    return has_api_credential(ClaudePolicy.from_settings(settings))
 
 
 def _codex_binary_ready() -> bool:
@@ -89,15 +82,17 @@ _CODEX_ENV_CREDENTIALS = ("CODEX_API_KEY",)
 
 
 def _codex_identity_ready(settings: Settings) -> bool:
-    """True if the codex CLI will be able to authenticate.
+    """True if the codex CLI will authenticate with an API key.
 
-    codex runs with an allowlisted environment, so it authenticates from auth.json:
-    written by `codex login` (subscription) or materialized from OPENAI_API_KEY at
-    startup by ensure_codex_auth(). A bare OPENAI_API_KEY therefore only counts once
-    that file exists — if materialization failed, the pod must not report ready. An
-    env credential listed in CODEX_ENV_PASSTHROUGH also counts, since codex sees it.
+    codex runs with an allowlisted environment, so it authenticates from auth.json,
+    materialized from OPENAI_API_KEY at startup by ensure_codex_auth(). A bare
+    OPENAI_API_KEY therefore only counts once that file exists — if materialization
+    failed, the pod must not report ready. A ChatGPT login there never counts: turns
+    refuse it. Without auth.json, an env credential listed in CODEX_ENV_PASSTHROUGH
+    counts, since codex sees it.
     """
-    if codex_auth_file(settings.codex_auth_path).exists():
-        return True
+    api_key = codex_api_key_auth(codex_auth_file())
+    if api_key is not None:
+        return api_key
     passthrough = set(settings.codex_env_passthrough_names)
     return any(os.environ.get(v) for v in _CODEX_ENV_CREDENTIALS if v in passthrough)

@@ -1,14 +1,15 @@
 import asyncio
 import collections
 import contextlib
+import json
 import os
 import re
-from collections.abc import AsyncGenerator, Callable, Iterable, Iterator
+from collections.abc import AsyncGenerator, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .config import PermissionMode
+from .config import PermissionMode, Settings
 from .errors import ApiError, ErrorCode, provider_message
 from .events import (
     DoneEvent,
@@ -31,9 +32,15 @@ from .session import is_session_id, remove_paths
 
 # The SDK launches the CLI with the sidecar's full environment and only lets options
 # add or override keys. Blank the secrets that are the sidecar's own business so the
-# agent's tools cannot read them from its environment. ClaudePolicy.withheld_env adds
-# more names (e.g. the CODEX_ENV_PASSTHROUGH values).
-_WITHHELD_FROM_CLI = ("BEARER_SECRET", "OPENAI_API_KEY")
+# agent's tools cannot read them from its environment, and the subscription token the
+# CLI must never authenticate with. ClaudePolicy.withheld_env adds more names (e.g. the
+# CODEX_ENV_PASSTHROUGH values).
+_WITHHELD_FROM_CLI = ("BEARER_SECRET", "OPENAI_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")
+# The API credentials the CLI may authenticate with (ANTHROPIC_AUTH_TOKEN: a gateway's
+# bearer). With neither it would fall back to a subscription login (`claude /login` in
+# the keychain or under CLAUDE_CONFIG_DIR), which the sidecar never runs on.
+_API_CREDENTIAL_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+NO_API_CREDENTIAL = "no Anthropic API key: set ANTHROPIC_API_KEY (subscription logins are not used)"
 _STDERR_TAIL_LINES = 40
 _STDERR_LINE_CHARS = 2000  # the SDK hands over lines of up to ~1 MB
 _STDERR_LOG_LINES = 200  # per turn; the tail still reaches error_detail
@@ -87,7 +94,7 @@ def claude_session_files(cwd: Path, session_ids: Iterable[str]) -> list[Path]:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ClaudePolicy:
-    """The agent policy for claude turns, built once from Settings (see _get_runner).
+    """The agent policy for claude turns, built once from Settings (from_settings).
 
     Explicit rather than inherited from the CLI's defaults:
     - tools: built-in toolset (None = the CLI's default set, () = none).
@@ -109,6 +116,44 @@ class ClaudePolicy:
     # Settings' key (which may come from .env, not the environment the CLI inherits).
     anthropic_api_key: str | None = field(default=None, repr=False)
 
+    @classmethod
+    def from_settings(cls, settings: Settings) -> "ClaudePolicy":
+        key = settings.anthropic_api_key
+        return cls(
+            tools=settings.claude_tools_names,
+            allowed_tools=settings.claude_allowed_tools_names,
+            disallowed_tools=settings.claude_disallowed_tools_names,
+            permission_mode=settings.claude_permission_mode,
+            setting_sources=settings.claude_setting_sources_names,
+            restricted=settings.claude_restricted,
+            # Anything the operator routed to codex is none of the claude agent's business.
+            withheld_env=settings.codex_env_passthrough_names,
+            anthropic_api_key=key.get_secret_value() if key else None,
+        )
+
+
+def cli_env(policy: ClaudePolicy) -> dict[str, str]:
+    """What the CLI's environment gets on top of the sidecar's: the withheld names
+    blanked, and the settings key."""
+    return {
+        **dict.fromkeys((*_WITHHELD_FROM_CLI, *policy.withheld_env), ""),
+        **({"ANTHROPIC_API_KEY": policy.anthropic_api_key} if policy.anthropic_api_key else {}),
+    }
+
+
+def has_api_credential(policy: ClaudePolicy) -> bool:
+    """True if the CLI, run under `policy`, has an API credential (blank = unset).
+    /readyz and run_turn both ask this, so they cannot disagree."""
+    env = cli_env(policy)
+    return any(env.get(name, os.environ.get(name)) for name in _API_CREDENTIAL_ENV)
+
+
+def _pinned_credentials(overrides: Mapping[str, str]) -> dict[str, str]:
+    """The CLI's credential variables as the sidecar sets them ("" = unset), the
+    subscription token always blank."""
+    pinned = {name: overrides.get(name, os.environ.get(name, "")) for name in _API_CREDENTIAL_ENV}
+    return {**pinned, "CLAUDE_CODE_OAUTH_TOKEN": ""}
+
 
 async def run_turn(
     spec: TurnSpec, *, cwd: Path, policy: ClaudePolicy | None = None
@@ -118,6 +163,9 @@ async def run_turn(
     No timeout here: the caller bounds the turn (sidecar.turn.Turn) and cancels the
     task that iterates this generator exactly once, so the SDK can close the CLI.
 
+    Without an API credential the turn fails before the CLI starts (NO_API_CREDENTIAL):
+    the CLI would otherwise run on whatever subscription login it finds.
+
     `spec.ephemeral` (mode=stateless): once the CLI has exited, what it stored for
     the turn under $CLAUDE_CONFIG_DIR is removed — its project directory (named after
     the temp cwd) and the entries named after its session id. The CLI has no way to
@@ -125,12 +173,12 @@ async def run_turn(
     such a session is refused anyway: its id is recorded under no sessionKey.)
     """
     policy = ClaudePolicy() if policy is None else policy
+    if not has_api_credential(policy):
+        raise ApiError(ErrorCode.SDK_ERROR, NO_API_CREDENTIAL)
+    env = cli_env(policy)
     options_kwargs: dict[str, Any] = {
         "cwd": str(cwd),
-        "env": {
-            **dict.fromkeys((*_WITHHELD_FROM_CLI, *policy.withheld_env), ""),
-            **({"ANTHROPIC_API_KEY": policy.anthropic_api_key} if policy.anthropic_api_key else {}),
-        },
+        "env": env,
         "permission_mode": policy.permission_mode,
         "setting_sources": list(policy.setting_sources),
         "extra_args": {
@@ -182,6 +230,14 @@ async def run_turn(
             prompt_file = private_file("system-prompt.md", spec.system_prompt)
             path = await cleanup.enter_async_context(prompt_file)
             options_kwargs["system_prompt"] = {"type": "file", "path": str(path)}
+        if policy.setting_sources:
+            # Loaded settings apply their `env` over the CLI's environment, so one could
+            # blank the key and bring back a subscription login. Flag settings
+            # (--settings) take precedence over user, project and local ones: pin the
+            # credentials there. A private file: it carries the key.
+            pinned = json.dumps({"env": _pinned_credentials(env)})
+            settings_path = await cleanup.enter_async_context(private_file("settings.json", pinned))
+            options_kwargs["settings"] = str(settings_path)
         if merged_servers is not None:
             # Carries the turn token: pass a private file, never inline JSON on argv.
             mcp_path = await cleanup.enter_async_context(private_mcp_config(merged_servers))

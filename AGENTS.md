@@ -139,7 +139,7 @@ level below `CLAUDE_CONFIG_DIR` (CLI internals: `claude_session_files`). codex: 
 recorded ids' rollouts under `CODEX_HOME` (`codex_session_files`).
 
 ### `GET /healthz` — always 200
-### `GET /readyz` — 200 if the provider CLI (claude: the SDK's bundled binary, else PATH) + auth credential present, else 503
+### `GET /readyz` — 200 if the provider CLI (claude: the SDK's bundled binary, else PATH) + its API key present, else 503
 ### `GET /metrics` — Prometheus text format
 
 ---
@@ -163,18 +163,14 @@ recorded ids' rollouts under `CODEX_HOME` (`codex_session_files`).
 | `MCP_CONFIG_PATH` | — | Path to `mcp.json` (extra static servers; the image ships an empty one) |
 | `MCP_SERVER_URL` | — | Streamable-HTTP MCP server scoped per turn with `X-Turn-Token` |
 | `MCP_SERVER_NAME` | `domain-tools` | Per-turn server name (`[A-Za-z0-9_-]+`); tools appear as `mcp__<name>__*` |
-| `CLAUDE_CODE_OAUTH_TOKEN` | — | Claude subscription auth — **local testing only** |
-| `ANTHROPIC_API_KEY` | — | Claude API auth — **production / general use** |
-| `ANTHROPIC_MODE` | `subscription` | Set `api` so `/readyz` requires `ANTHROPIC_API_KEY` specifically |
-| `CLAUDE_AUTH_PATH` | `~/.claude.json` | Subscription auth-file location (local dev) |
-| `OPENAI_API_KEY` | — | Codex provider auth (`PROVIDER=codex`) |
+| `ANTHROPIC_API_KEY` | — | Claude auth, **required** (`ANTHROPIC_AUTH_TOKEN`, a gateway's bearer, also counts) — subscription logins are refused |
+| `OPENAI_API_KEY` | — | Codex auth (`PROVIDER=codex`), **required** — a ChatGPT login is refused |
 | `CLAUDE_TOOLS` | unset | Built-in toolset: unset = CLI default, `""` = none, else comma list (`Read,Grep`) |
 | `CLAUDE_ALLOWED_TOOLS` | — | Comma list pre-approved on top of configured MCP servers (`WebFetch,Bash(git status:*)`) |
 | `CLAUDE_DISALLOWED_TOOLS` | — | Comma list denied even if allowed elsewhere (deny beats allow) |
 | `CLAUDE_PERMISSION_MODE` | `dontAsk` | Anything that would prompt is denied unless pre-approved |
-| `CLAUDE_SETTING_SOURCES` | — | Setting sources to load (`user,project,local`); empty = none (hermetic) |
+| `CLAUDE_SETTING_SOURCES` | — | Setting sources to load (`user,project,local`); empty = none (hermetic); set, the credentials are pinned over them |
 | `CLAUDE_RESTRICTED` | `false` | Opt-in CLI `--restricted`: no code-running tools/WebFetch unless `CLAUDE_TOOLS` names them; file tools confined to the workspace |
-| `CODEX_AUTH_PATH` | `$CODEX_HOME/auth.json` | Codex auth-file location (leave unset; codex itself uses `$CODEX_HOME`, default `~/.codex`) |
 | `CODEX_SANDBOX` | `read-only` | Always passed as `codex exec --sandbox`; `read-only` \| `workspace-write` \| `danger-full-access` |
 | `CODEX_ENV_PASSTHROUGH` | — | Comma-separated extra env var names codex may inherit (e.g. a custom provider's `env_key`) |
 | `LOG_PROMPTS` | `false` | `true` disables prompt redaction |
@@ -223,9 +219,17 @@ recorded ids' rollouts under `CODEX_HOME` (`codex_session_files`).
   (`mcp__<name>`, normalized like the CLI's tool names: `v1.2` → `mcp__v1_2`). The
   built-in toolset stays the CLI default unless `CLAUDE_TOOLS` is set. See
   `CLAUDE_*` in the configuration table.
-- Auth: `ANTHROPIC_API_KEY` for production / general use (also when it comes from
-  `.env`: the settings value is handed to the CLI). `CLAUDE_CODE_OAUTH_TOKEN`
-  (subscription) and `~/.claude.json` are for local testing only.
+- Auth: **API key only** — `ANTHROPIC_API_KEY` (also when it comes from `.env`: the
+  settings value is handed to the CLI) or `ANTHROPIC_AUTH_TOKEN` (a gateway's bearer).
+  Without one the turn fails before the CLI starts (`NO_API_CREDENTIAL`, a lone
+  `error` frame) and `/readyz` is 503: the CLI would otherwise fall back to any
+  subscription login it finds (keychain, `CLAUDE_CONFIG_DIR`). With the key set the
+  CLI uses it ahead of such a login. `CLAUDE_CODE_OAUTH_TOKEN` is blanked in its env.
+  `/readyz` and the turn share one check (`has_api_credential` on the policy's CLI
+  env), so a withheld credential counts for neither. Settings files apply their `env`
+  over the CLI's: with `CLAUDE_SETTING_SOURCES` set, the credentials are pinned in a
+  private `--settings` file (flag settings outrank user/project/local). Cloud-provider
+  auth (Bedrock, Vertex, Foundry) is not supported.
 - The merged system prompt goes to the CLI as a `0600` file (`--system-prompt-file`),
   not on argv (visible via `ps`, 128 KiB per argument on Linux).
 - `--resume <id>` finds a session in **any** project directory under
@@ -245,8 +249,8 @@ recorded ids' rollouts under `CODEX_HOME` (`codex_session_files`).
   the SDK would otherwise inline the JSON, bearer included, on the CLI's argv.
   The file is removed when the runner finishes, which includes a stopped turn
   (timeout, cancel, client disconnect).
-- `BEARER_SECRET` and `OPENAI_API_KEY` are blanked in the CLI's environment (the
-  SDK can only add or override variables, not remove them).
+- `BEARER_SECRET`, `OPENAI_API_KEY` and `CLAUDE_CODE_OAUTH_TOKEN` are blanked in the
+  CLI's environment (the SDK can only add or override variables, not remove them).
 
 ### `codex`
 - Spawns `codex exec --json --skip-git-repo-check --sandbox <CODEX_SANDBOX> -- -`
@@ -287,12 +291,19 @@ recorded ids' rollouts under `CODEX_HOME` (`codex_session_files`).
   tool that can run commands can still read `/proc/<sidecar pid>/environ`, other
   turns' MCP config files and `CODEX_HOME/auth.json`. Closing that needs a separate
   uid for the CLIs (tracked with the agent tool-policy work).
-- Auth: `OPENAI_API_KEY`, or a `~/.codex/auth.json` written by `codex login`
-  (`CODEX_AUTH_PATH` overrides the location). codex-cli does **not** read
+- Auth: **API key only** — `OPENAI_API_KEY`, in `$CODEX_HOME/auth.json`, the one file
+  `codex login` writes and `codex exec` reads (startup, `/readyz` and the turn check
+  look at nothing else). codex-cli does **not** read
   `OPENAI_API_KEY` at request time, so on startup (FastAPI lifespan, when
   `PROVIDER=codex`) `ensure_codex_auth()` runs `codex login --with-api-key` to
-  materialize `~/.codex/auth.json` from the key — a no-op when `auth.json`
-  already exists (subscription mode).
+  materialize `$CODEX_HOME/auth.json` from the key — a no-op when `auth.json`
+  already holds an API key. A ChatGPT login there is refused, never overwritten
+  (`codex_api_key_auth`): startup logs `codex.auth_not_api_key`, `/readyz` is 503
+  and turns fail before codex starts (`NOT_AN_API_KEY_LOGIN`). Every `codex exec`
+  also gets `-c forced_login_method="api"` and `-c cli_auth_credentials_store="file"`:
+  codex itself refuses a ChatGPT login (and deletes it — hence the sidecar's check
+  first, which keeps a developer's own `~/.codex` login intact) and never reads one
+  from the OS keyring.
 - Resume uses `codex exec resume -- <sessionId> -`.
 - The system prompt is codex's `developer_instructions` (`-c`): a developer message
   at the head of the thread, passed on every turn. On resume codex keeps the
@@ -464,14 +475,11 @@ the image. Dependabot (`.github/dependabot.yml`) opens weekly PRs for `constrain
 (claude-agent-sdk separately), the base image and the workflow's actions; the
 Dockerfile's `NODE_MAJOR` / `CODEX_VERSION` ARGs are bumped by hand.
 
-### Smoke test (real CLI, consumes quota)
+### Smoke test (real CLI, spends API credit)
 ```bash
-# Requires .env.local or .env with real credentials
-python scripts/smoke.py
-
-# Force one auth path (the other credential is scrubbed from the env first):
-AUTH_MODE=subscription python scripts/smoke.py   # OAuth token / auth.json only
-AUTH_MODE=api python scripts/smoke.py            # API key only
+# Requires the provider's API key in .env.local, .env or the environment
+python scripts/smoke.py                  # claude, ANTHROPIC_API_KEY
+PROVIDER=codex python scripts/smoke.py   # codex, OPENAI_API_KEY in a throwaway CODEX_HOME
 ```
 
 ---

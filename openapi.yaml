@@ -196,12 +196,14 @@ paths:
     get:
       summary: Readiness probe.
       description: |
-        Verifies that the provider's CLI is present and its identity is usable:
+        Verifies that the provider's CLI is present and has an API key:
         `PROVIDER=claude` checks the Agent SDK's bundled `claude` binary (else
-        `claude` on PATH) and an Anthropic credential; `PROVIDER=codex` checks
-        `codex` on PATH and `$CODEX_HOME/auth.json` (written by `codex login`, or
-        at startup from `OPENAI_API_KEY`). Returns 503 when not ready (e.g.
-        during startup or when credentials are missing).
+        `claude` on PATH) and `ANTHROPIC_API_KEY` (or `ANTHROPIC_AUTH_TOKEN`,
+        a gateway's bearer); `PROVIDER=codex` checks
+        `codex` on PATH and an API-key `$CODEX_HOME/auth.json` (written at
+        startup from `OPENAI_API_KEY`). Subscription logins never count.
+        Returns 503 when not ready (e.g. during startup or when credentials are
+        missing).
       operationId: readyz
       security: []
       responses:

@@ -20,24 +20,12 @@ spec:
       securityContext:
         fsGroup: 10001        # the image's non-root user owns the state volume
       initContainers:
-        # ── Codex auth Option B (PROVIDER=codex, OAuth): copy auth.json into the
-        # writable CODEX_HOME (/var/lib/claude-sidecar/codex on the state volume).
-        # codex writes session files and refreshed tokens there, so the Secret must
-        # not be mounted over the directory (read-only).
-        # - name: codex-home-init
-        #   image: busybox:1.36
-        #   securityContext: { runAsUser: 10001, runAsGroup: 10001 }
-        #   command: ["sh", "-c", "mkdir -p /state/codex && cp /secret/auth.json /state/codex/auth.json && chmod 600 /state/codex/auth.json"]
-        #   volumeMounts:
-        #     - { name: codex-oauth, mountPath: /secret, readOnly: true }
-        #     - { name: state,       mountPath: /state }
-        #
         # k8s 1.28+ native sidecar via restartPolicy=Always on an initContainer.
         #
         # ── PROVIDER=claude (default) ─────────────────────────────────────────
         # Uses ANTHROPIC_API_KEY from the anthropic-claude-auth Secret.
-        # Switch to PROVIDER=codex by replacing the auth env/volume below;
-        # see the commented codex blocks at the bottom of this file.
+        # Switch to PROVIDER=codex by replacing ANTHROPIC_API_KEY below with the
+        # commented OPENAI_API_KEY block.
         - name: claude-sidecar
           image: ghcr.io/REPLACE_ORG/claude-sidecar:1.0.0
           restartPolicy: Always
@@ -63,18 +51,13 @@ spec:
                 secretKeyRef:
                   name: sidecar-secret
                   key: bearer
-            # ── Claude auth ──────────────────────────────────────────────────
-            # Production / general use: API key only. The subscription OAuth
-            # token (CLAUDE_CODE_OAUTH_TOKEN) is for LOCAL TESTING ONLY and
-            # must never be deployed to a cluster.
-            - name: ANTHROPIC_MODE
-              value: "api"           # makes /readyz require the API key
+            # ── Claude auth: API key only (subscription logins are refused) ──
             - name: ANTHROPIC_API_KEY
               valueFrom:
                 secretKeyRef:
                   name: anthropic-claude-auth
                   key: ANTHROPIC_API_KEY
-            # ── Codex auth Option A: API key (uncomment when PROVIDER=codex) ─
+            # ── Codex auth: API key only (uncomment when PROVIDER=codex) ──
             # - name: OPENAI_API_KEY
             #   valueFrom:
             #     secretKeyRef:
@@ -140,10 +123,3 @@ spec:
           emptyDir: {}
         - name: home
           emptyDir: {}
-        # ── Codex Option B only (uncomment when PROVIDER=codex) ─
-        # - name: codex-oauth
-        #   secret:
-        #     secretName: openai-codex-oauth
-        #     items:
-        #       - key: auth.json
-        #         path: auth.json

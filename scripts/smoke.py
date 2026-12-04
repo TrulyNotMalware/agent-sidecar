@@ -1,24 +1,20 @@
 """Manual e2e smoke: drives the runner directly against the real CLI (no HTTP server needed).
 
 Loads .env.local then .env if present, so you can put credentials there
-without touching shell state. PROVIDER selects the backend; AUTH_MODE forces
-one credential path so each can be verified in isolation:
+without touching shell state. PROVIDER selects the backend; it runs on the
+provider's API key only, as the sidecar does (subscription logins are refused):
 
-    auto          (default) whatever the CLI finds in the environment
-    subscription  claude: CLAUDE_CODE_OAUTH_TOKEN / codex: ~/.codex/auth.json
-                  — the API key is scrubbed from the environment first
-    api           claude: ANTHROPIC_API_KEY / codex: OPENAI_API_KEY
-                  — the subscription token is scrubbed from the environment first
+    claude  ANTHROPIC_API_KEY (or ANTHROPIC_AUTH_TOKEN, a gateway's bearer)
+    codex   OPENAI_API_KEY, registered in a throwaway CODEX_HOME, so a
+            `codex login` of your own in ~/.codex is neither used nor touched
 
 Usage:
-    cp .env.example .env.local          # fill in your token once
+    cp .env.example .env.local          # fill in your API keys once
     .venv/bin/python scripts/smoke.py
     .venv/bin/python scripts/smoke.py "your custom prompt"
     PROVIDER=codex .venv/bin/python scripts/smoke.py "hello"
-    AUTH_MODE=subscription .venv/bin/python scripts/smoke.py   # OAuth token path only
-    AUTH_MODE=api .venv/bin/python scripts/smoke.py            # API key path only
 
-Costs a small amount of quota per run — not wired into pytest.
+Costs a small amount of API credit per run — not wired into pytest.
 """
 
 from __future__ import annotations
@@ -49,46 +45,8 @@ def _load_env() -> None:
 _load_env()
 
 PROVIDER = os.environ.get("PROVIDER", "claude")
-AUTH_MODE = os.environ.get("AUTH_MODE", "auto")
 PROMPT = sys.argv[1] if len(sys.argv) > 1 else "Reply with exactly the word: PONG"
-
-
-def _apply_auth_mode() -> str | None:
-    """Scrub the non-selected credential so the chosen auth path is actually exercised.
-
-    Returns an error message when the required credential is absent, else None.
-    """
-    if AUTH_MODE == "auto":
-        return None
-    if AUTH_MODE not in ("subscription", "api"):
-        return f"unknown AUTH_MODE {AUTH_MODE!r} (expected auto | subscription | api)"
-
-    if PROVIDER == "codex":
-        from sidecar.codex_runner import codex_auth_file
-
-        if AUTH_MODE == "api":
-            if not os.environ.get("OPENAI_API_KEY"):
-                return "AUTH_MODE=api requires OPENAI_API_KEY"
-            # Same path as the server: auth.json materialized from the key, in an
-            # isolated CODEX_HOME so an existing subscription login cannot mask it.
-            os.environ["CODEX_HOME"] = tempfile.mkdtemp(prefix="sidecar-smoke-codex-")
-        else:
-            os.environ.pop("OPENAI_API_KEY", None)
-            if not codex_auth_file().exists():
-                return "AUTH_MODE=subscription requires $CODEX_HOME/auth.json (run `codex login`)"
-        return None
-
-    if AUTH_MODE == "api":
-        os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
-        if not os.environ.get("ANTHROPIC_API_KEY"):
-            return "AUTH_MODE=api requires ANTHROPIC_API_KEY"
-    else:
-        os.environ.pop("ANTHROPIC_API_KEY", None)
-        if not os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
-            return (
-                "AUTH_MODE=subscription requires CLAUDE_CODE_OAUTH_TOKEN (run `claude setup-token`)"
-            )
-    return None
+_API_KEY_VAR = "OPENAI_API_KEY" if PROVIDER == "codex" else "ANTHROPIC_API_KEY"
 
 
 async def main() -> int:
@@ -96,28 +54,34 @@ async def main() -> int:
 
     run_turn: Runner = codex_runner.run_turn if PROVIDER == "codex" else claude_runner.run_turn
 
-    auth_error = _apply_auth_mode()
-    if auth_error is not None:
-        print(f"FAILED: {auth_error}", file=sys.stderr)
+    keyed = (
+        bool(os.environ.get(_API_KEY_VAR))
+        if PROVIDER == "codex"
+        else claude_runner.has_api_credential(claude_runner.ClaudePolicy())
+    )
+    if not keyed:
+        print(f"FAILED: PROVIDER={PROVIDER} requires {_API_KEY_VAR}", file=sys.stderr)
         return 2
+    if PROVIDER != "codex":
+        return await _smoke(run_turn)
+    # Same path as the server: auth.json materialized from the key.
+    os.environ["CODEX_HOME"] = tempfile.mkdtemp(prefix="sidecar-smoke-codex-")
     try:
         return await _smoke(run_turn)
     finally:
-        if PROVIDER == "codex" and AUTH_MODE == "api":
-            # holds an auth.json with the API key
-            shutil.rmtree(os.environ["CODEX_HOME"], ignore_errors=True)
+        shutil.rmtree(os.environ["CODEX_HOME"], ignore_errors=True)  # holds the API key
 
 
 async def _smoke(run_turn: Runner) -> int:
     if PROVIDER == "codex":
         from sidecar.codex_runner import ensure_codex_auth
 
-        if not await ensure_codex_auth() and AUTH_MODE == "api":
+        if not await ensure_codex_auth():
             print("FAILED: `codex login --with-api-key` did not produce auth.json", file=sys.stderr)
             return 2
 
     print(f"provider : {PROVIDER}")
-    print(f"auth     : {AUTH_MODE}")
+    print(f"auth     : {_API_KEY_VAR}")
     print(f"prompt   : {PROMPT!r}")
     print("-" * 48)
 
