@@ -297,6 +297,14 @@ environment it happens to run in:
   `~/.claude.json` MCP servers, claude.ai account connectors and a workspace
   `.claude/` or `.mcp.json` have no effect. Managed (enterprise) policy settings
   still apply.
+- **MCP tool search:** by default the CLI defers MCP tools and the model loads
+  them with its `ToolSearch` tool, so a stream can show a `ToolSearch`
+  `tool_use` / `tool_result` pair before the MCP tool's (every tool call is
+  streamed). Since CLI 2.1.304 (first bundled in claude-agent-sdk 0.2.169) this
+  also holds behind a custom `ANTHROPIC_BASE_URL`; a gateway that refuses it
+  costs a rejected request before the CLI retries without. The CLI inherits the
+  sidecar's environment: `ENABLE_TOOL_SEARCH=false` loads MCP tools upfront, as
+  does a `CLAUDE_TOOLS` list without `ToolSearch` (`""` included).
 - **MCP names:** a server named `v1.2` is pre-approved as `mcp__v1_2` — the CLI
   replaces every character outside `[A-Za-z0-9_-]` with `_` in tool names, and
   permission rules must match that form (so do rules you write yourself).
@@ -457,8 +465,8 @@ closing the CLI. Consequences:
   conversations when the Pod goes away, a persistent volume keeps them. Size it
   for transcripts too, and clean all three together (keep `.session-ids/`), or
   per conversation with `DELETE /v1/sessions/{sessionKey}`.
-- **Image.** Runs as uid/gid 10001 on `python:<minor>-slim-bookworm` (the minor is
-  the Dockerfile's `FROM`) with Node.js 24 LTS and a pinned `@openai/codex`; the
+- **Image.** Runs as uid/gid 10001 on `python:<minor>-slim-trixie` (the minor is
+  the Dockerfile's `FROM`) with Node.js 26 LTS and a pinned `@openai/codex`; the
   claude CLI is the one bundled with `claude-agent-sdk`. Python dependencies are
   installed from `constraints.txt`.
   The example manifest adds `runAsNonRoot`, `readOnlyRootFilesystem` (with

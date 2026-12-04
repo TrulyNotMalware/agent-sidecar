@@ -25,7 +25,7 @@ updates:
     ignore:
       - dependency-name: pydantic-core
 
-  # The base image (python:<minor>-slim-bookworm). A Python minor bump also moves CI to
+  # The base image (python:<minor>-slim-trixie). A Python minor bump also moves CI to
   # that Python (the workflow reads it from the Dockerfile); regenerate constraints.txt
   # on it as its header describes (with -c, only marker-dependent pins can change).
   # Node (NODE_MAJOR) and codex (CODEX_VERSION) are Dockerfile ARGs, which Dependabot
