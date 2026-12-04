@@ -1,4 +1,4 @@
-FROM python:3.15-slim-bookworm AS base
+FROM python:3.15-slim-trixie AS base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -8,8 +8,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # Pinned on purpose: the runners parse these CLIs' output and depend on their flags.
 # Bump deliberately and re-run the test suite (tests/integration fakes the CLIs, so
 # also smoke-test a real turn: scripts/smoke.py).
-ARG NODE_MAJOR=24
-ARG CODEX_VERSION=0.159.0
+ARG NODE_MAJOR=26
+ARG CODEX_VERSION=0.172.0
 
 # tini for PID 1 / signal handling. Node.js (for the codex CLI) comes from the
 # NodeSource apt repository: apt verifies packages against its signing key, which is

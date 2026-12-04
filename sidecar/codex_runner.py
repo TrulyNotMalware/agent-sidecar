@@ -221,7 +221,7 @@ def _invocation(
     # turn: on resume codex keeps the thread's message (a different value is ignored,
     # so nothing is duplicated), but when it auto-compacts it rebuilds the history
     # from the value passed in — without it the system prompt would be gone from then
-    # on (checked with codex 0.153 and 0.159). A changed CLAUDE.md or systemPrompt
+    # on (checked with codex 0.153, 0.159 and 0.172). A changed CLAUDE.md or systemPrompt
     # therefore reaches new sessions, and resumed ones once codex compacts.
     stdin_prompt = spec.prompt
     if spec.system_prompt:

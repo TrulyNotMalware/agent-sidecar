@@ -137,6 +137,10 @@ def _claude(
         ANTHROPIC_BASE_URL=f["api"],
         ANTHROPIC_API_KEY="sk-ant-fake-integration-key",
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
+        # The fake API does not play tool search (ToolSearch, then the deferred tool),
+        # which the CLI turns on behind a custom ANTHROPIC_BASE_URL since 2.1.304: load
+        # the MCP tools upfront, so the first request offers the echo tool.
+        ENABLE_TOOL_SEARCH="false",
         MCP_SERVER_URL=f["mcp"],
         **(sidecar_env or {}),
     )

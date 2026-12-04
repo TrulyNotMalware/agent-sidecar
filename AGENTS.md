@@ -73,7 +73,7 @@ examples/                # Client example (Python)
 scripts/                 # test.sh (lint + pytest), smoke.py (e2e)
 docs/operations.md       # Full operational reference
 openapi.yaml             # Source-of-truth API contract
-Dockerfile               # python:<minor>-slim-bookworm + Node 24 LTS + pinned codex + tini, uid 10001
+Dockerfile               # python:<minor>-slim-trixie + Node 26 LTS + pinned codex + tini, uid 10001
 constraints.txt          # runtime dependency lock used by the image
 ```
 
@@ -235,6 +235,10 @@ recorded ids' rollouts under `CODEX_HOME` (`codex_session_files`).
   removed once the CLI has exited — the SDK mode has no `--no-session-persistence`.
 - An API failure the CLI reports as a synthetic assistant message is not streamed as
   `text`; the error result that follows is the terminal `error` frame.
+- MCP tools sit behind the CLI's tool search by default (a `ToolSearch` call, streamed
+  like any tool, loads them) — behind a custom `ANTHROPIC_BASE_URL` too since CLI
+  2.1.304. `ENABLE_TOOL_SEARCH=false` in the sidecar's environment loads them upfront;
+  `test_real_cli.py` sets it, since its fake API does not play tool search.
 
 - A per-turn MCP entry carrying `X-Turn-Token` is written to a `0600` file in a
   fresh `0700` temp dir (outside the workspace) and passed to the SDK as a path —
@@ -409,7 +413,7 @@ until the CLI has exited, so end-of-stream means the `sessionKey` is free again.
 
 ### Prerequisites
 - Python 3.12+
-- Node.js 24 LTS + `@openai/codex` only for `PROVIDER=codex` (the claude CLI is bundled
+- Node.js 26 LTS + `@openai/codex` only for `PROVIDER=codex` (the claude CLI is bundled
   with `claude-agent-sdk`). `claude-agent-sdk` is pinned `>=0.2.161,<0.3` — the runners
   depend on its CLI flag semantics; bump it deliberately and rerun the full suite.
 
