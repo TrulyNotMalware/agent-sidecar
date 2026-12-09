@@ -18,7 +18,7 @@ contract itself lives in `openapi.yaml`.
 | `MAX_BUDGET_USD` | unset | **`PROVIDER=claude`.** Default and maximum of a request's `maxBudgetUsd`, checked against the CLI's cost estimate after each model call (`error: sdk_error`, `Reached maximum budget ($N)`). Unset: no limit unless the request sets one. Ignored with a startup warning for codex. |
 | `SHUTDOWN_GRACE_SEC` | `10` | On SIGTERM, how long in-flight turns may keep streaming before they end with `error: cancelled` (see [Shutdown](#shutdown)). Minimum `1`. |
 | `WORKSPACE_ROOT` | `/var/lib/claude-sidecar/sessions` | Per-`sessionKey` workspace root (session mode); stateless turns get a temporary directory under `WORKSPACE_ROOT/.stateless/`, and issued session ids are recorded in `WORKSPACE_ROOT/.session-ids/`. Created at startup. Non-root / local runs (e.g. macOS dev) must override this to a writable directory — otherwise startup fails with `PermissionError` creating the default path. |
-| `CLAUDE_MD_PATH` | unset | Path to the static base system prompt (typically a ConfigMap mount, e.g. `/workspace/CLAUDE.md`). |
+| `CLAUDE_MD_PATH` | unset | Path to the static base system prompt (typically a ConfigMap mount, e.g. `/workspace/CLAUDE.md`). The image presets it (and `MCP_CONFIG_PATH`); set it to an empty value to turn it off — blank counts as unset for both, and for `MCP_SERVER_URL`. |
 | `MCP_CONFIG_PATH` | unset | Path to `mcp.json` for **extra** static MCP servers (typically `/etc/sidecar/mcp.json`). For `PROVIDER=claude` these are merged with the per-turn scoped entry; the per-turn entry wins on a name collision. |
 | `MCP_SERVER_URL` | unset | Streamable-HTTP URL of the consumer's domain-tools MCP server. When set together with a per-turn `X-Turn-Token`, the sidecar injects a scoped MCP entry for both providers and forwards the token as its `Authorization` bearer. |
 | `MCP_SERVER_NAME` | `domain-tools` | Name of the injected per-turn MCP server entry (the key under `mcpServers` / `-c mcp_servers.<name>`). | Letters, digits, `_` and `-` only.
@@ -356,7 +356,8 @@ in-cluster scrapers and probes can hit them without secret distribution.
 
 - HTTP 4xx is returned **before** a turn starts: `400 bad_request`,
   `401 unauthorized`, `404 not_found` (cancel target absent, nothing stored for a
-  deleted sessionKey), `429 busy`.
+  deleted sessionKey), `413` with code `bad_request` (request body over 16 MiB;
+  checked before the bearer token), `429 busy`.
 - After the SSE stream opens, every error is reported as the terminal
   `event: error` frame. No HTTP status changes mid-stream.
 - SSE error codes: `timeout | sdk_error | internal | cancelled` (`busy` is always the pre-stream `429`).

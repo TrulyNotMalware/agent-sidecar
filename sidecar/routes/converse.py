@@ -32,7 +32,7 @@ from ..events import (
     ToolUseEvent,
     TurnSpec,
 )
-from ..models import ConverseRequest
+from ..models import MAX_REQUEST_BODY_BYTES, ConverseRequest
 from ..observability.logging import get_logger
 from ..observability.metrics import REQUEST_DURATION, REQUESTS
 from ..observability.redaction import register_turn_secret
@@ -52,7 +52,14 @@ log = get_logger("sidecar.converse")
 _SEND_TIMEOUT_SEC = 30
 
 
-@router.post("/v1/converse", dependencies=[Depends(require_bearer)], response_model=None)
+@router.post(
+    "/v1/converse",
+    dependencies=[Depends(require_bearer)],
+    response_model=None,
+    # Counts what arrives (a chunked body too): 413 through the HTTPException handler.
+    # A Content-Length over it is refused earlier, unread (app.py).
+    max_body_size=MAX_REQUEST_BODY_BYTES,
+)
 async def converse(
     body: ConverseRequest,
     request: Request,
@@ -146,7 +153,7 @@ async def converse(
         return _remembering_session_ids(events, body.session_key, settings.workspace_root)
 
     @asynccontextmanager
-    async def workspace() -> AsyncIterator[Path]:
+    async def workspace() -> AsyncGenerator[Path, None]:
         if body.mode == "stateless":
             # Under WORKSPACE_ROOT (a volume in k8s), not the container's /tmp.
             async with stateless_workspace(parent=settings.workspace_root / ".stateless") as ws:

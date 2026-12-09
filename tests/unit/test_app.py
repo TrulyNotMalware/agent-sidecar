@@ -1,3 +1,5 @@
+import json
+from collections.abc import Iterator
 from pathlib import Path
 from typing import NoReturn
 
@@ -76,3 +78,45 @@ def test_an_unhandled_exception_is_a_json_500_without_the_exception_text(
 
     assert r.status_code == 500
     assert r.json() == {"code": "internal", "message": "internal error"}
+
+
+def _oversized_json() -> bytes:
+    from sidecar.models import MAX_REQUEST_BODY_BYTES
+
+    filler = b"a" * MAX_REQUEST_BODY_BYTES
+    return b'{"sessionKey": "k", "prompt": "' + filler + b'"}'
+
+
+def test_a_body_announced_too_large_is_refused_before_auth_unread(client: TestClient) -> None:
+    # FastAPI reads a body whole before any dependency (the bearer check) runs: without a
+    # limit an unauthenticated caller could make the sidecar buffer any size.
+    r = client.post(
+        "/v1/converse", content=_oversized_json(), headers={"Content-Type": "application/json"}
+    )
+
+    assert r.status_code == 413
+    assert r.json() == {"code": "bad_request", "message": "Content Too Large"}
+
+
+def test_a_chunked_body_that_runs_over_the_limit_is_refused_before_auth(
+    client: TestClient,
+) -> None:
+    body = _oversized_json()
+
+    def chunks() -> Iterator[bytes]:  # no Content-Length: the limit counts what arrives
+        for start in range(0, len(body), 1 << 20):
+            yield body[start : start + (1 << 20)]
+
+    r = client.post("/v1/converse", content=chunks(), headers={"Content-Type": "application/json"})
+
+    assert r.status_code == 413
+    assert r.json() == {"code": "bad_request", "message": "Content Too Large"}
+
+
+def test_the_largest_valid_prompt_fits_the_body_limit(client: TestClient) -> None:
+    # 1,000,000 astral characters, JSON-escaped as surrogate pairs (12 bytes each).
+    body = json.dumps({"sessionKey": "k", "prompt": "\U0001f600" * 1_000_000}).encode()
+
+    r = client.post("/v1/converse", content=body, headers={"Content-Type": "application/json"})
+
+    assert r.status_code == 401  # past the limit; stopped by the bearer check

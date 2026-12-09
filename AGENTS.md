@@ -159,9 +159,9 @@ recorded ids' rollouts under `CODEX_HOME` (`codex_session_files`).
 | `MAX_BUDGET_USD` | — | claude: default and maximum of a request's `maxBudgetUsd`; unset = no limit |
 | `SHUTDOWN_GRACE_SEC` | `10` | On SIGTERM, how long turns may keep streaming before `error: cancelled` (min 1) |
 | `WORKSPACE_ROOT` | `/var/lib/claude-sidecar/sessions` | Session workspaces root |
-| `CLAUDE_MD_PATH` | — | Base system prompt file (hot-reloaded per request) |
-| `MCP_CONFIG_PATH` | — | Path to `mcp.json` (extra static servers; the image ships an empty one) |
-| `MCP_SERVER_URL` | — | Streamable-HTTP MCP server scoped per turn with `X-Turn-Token` |
+| `CLAUDE_MD_PATH` | — | Base system prompt file (hot-reloaded per request); blank = unset |
+| `MCP_CONFIG_PATH` | — | Path to `mcp.json` (extra static servers; the image ships an empty one); blank = unset |
+| `MCP_SERVER_URL` | — | Streamable-HTTP MCP server scoped per turn with `X-Turn-Token`; blank = unset |
 | `MCP_SERVER_NAME` | `domain-tools` | Per-turn server name (`[A-Za-z0-9_-]+`); tools appear as `mcp__<name>__*` |
 | `ANTHROPIC_API_KEY` | — | Claude auth, **required** (`ANTHROPIC_AUTH_TOKEN`, a gateway's bearer, also counts) — subscription logins are refused |
 | `OPENAI_API_KEY` | — | Codex auth (`PROVIDER=codex`), **required** — a ChatGPT login is refused |
@@ -398,9 +398,13 @@ exception text stay in the log (`ApiError.detail`), and the message then names t
 turn id (`X-Turn-Id`) to look them up with.
 Every error body is `{"code": ..., "message": ...}`: an `ApiError` from a route or
 dependency, a validation error (mapped to `bad_request`), the router's own `404` / `405`
-(`not_found` / `bad_request`, `Allow` kept) and an unhandled exception before a stream
-opens (`internal`, never the exception's text) — all handlers live in `app.py`. `401` also
-sends `WWW-Authenticate: Bearer`.
+(`not_found` / `bad_request`, `Allow` kept), a body over `MAX_REQUEST_BODY_BYTES` (16 MiB:
+`413`, `bad_request`) and an unhandled exception before a stream opens (`internal`, never
+the exception's text) — all handlers live in `app.py`. `401` also sends
+`WWW-Authenticate: Bearer`. The body limit acts before the bearer check (FastAPI reads a
+body whole before any dependency runs): a `Content-Length` over it is refused unread
+(`_DeclaredBodyLimit`; Starlette's own answer would be plain text), a chunked body by the
+converse route's `max_body_size` once it runs over.
 On `/v1/converse` only pre-stream errors are sent with that status and a JSON body:
 `bad_request`, `unauthorized`, `busy`, and `internal` when a file the turn needs cannot
 be read before it starts (the base system prompt, a codex session record) — plus

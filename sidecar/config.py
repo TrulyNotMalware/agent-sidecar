@@ -85,6 +85,14 @@ class Settings(BaseSettings):
         # token is stripped, so an unstripped secret would 401 every request.
         return v.strip() if isinstance(v, str) else v
 
+    @field_validator("claude_md_path", "mcp_config_path", "mcp_server_url", mode="before")
+    @classmethod
+    def _blank_means_unset(cls, v: object) -> object:
+        # The image presets CLAUDE_MD_PATH and MCP_CONFIG_PATH, and a k8s env entry can
+        # only blank them, not unset them. Blank would be Path(".") — the cwd, a
+        # directory: every turn fails reading it — or an empty URL.
+        return None if isinstance(v, str) and not v.strip() else v
+
     @field_validator("claude_setting_sources")
     @classmethod
     def _known_setting_sources(cls, v: str) -> str:
