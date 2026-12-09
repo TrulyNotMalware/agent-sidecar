@@ -16,6 +16,14 @@ def _cli_argv(srv: SidecarServer) -> list[str]:
     return argv
 
 
+def _option_values(argv: list[str], flag: str) -> list[str]:
+    """Every value `flag` is given, as `--flag value` or `--flag=value`: the SDK sends
+    either form (one argument from 0.2.190 on, so a value cannot pass for an option)."""
+    values = [arg.removeprefix(f"{flag}=") for arg in argv if arg.startswith(f"{flag}=")]
+    values += [argv[i + 1] for i, arg in enumerate(argv[:-1]) if arg == flag]
+    return values
+
+
 def test_default_policy_reaches_the_cli(start_sidecar: StartSidecar, tmp_path: Path) -> None:
     static = tmp_path / "mcp.json"
     static.write_text(json.dumps({"mcpServers": {"domain-tools": {"type": "http", "url": "u"}}}))
@@ -25,11 +33,12 @@ def test_default_policy_reaches_the_cli(start_sidecar: StartSidecar, tmp_path: P
     precondition(r.event_names == ["session", "text", "done"], f"turn failed: {r.events}")
     argv = _cli_argv(srv)
 
-    assert argv[argv.index("--permission-mode") + 1] == "dontAsk"
-    assert "--setting-sources=" in argv  # load no user/project/local settings
+    assert _option_values(argv, "--permission-mode") == ["dontAsk"]
+    assert _option_values(argv, "--setting-sources") == [""]  # no user/project/local settings
     assert "--strict-mcp-config" in argv
-    assert "mcp__domain-tools" in argv[argv.index("--allowedTools") + 1].split(",")
-    assert "--tools" not in argv  # CLI default toolset unless CLAUDE_TOOLS is set
+    [allowed] = _option_values(argv, "--allowedTools")
+    assert "mcp__domain-tools" in allowed.split(",")
+    assert _option_values(argv, "--tools") == []  # CLI default toolset unless CLAUDE_TOOLS is set
 
 
 def test_claude_tools_empty_disables_built_ins(start_sidecar: StartSidecar) -> None:
@@ -39,7 +48,7 @@ def test_claude_tools_empty_disables_built_ins(start_sidecar: StartSidecar) -> N
     precondition(r.event_names == ["session", "text", "done"], f"turn failed: {r.events}")
     argv = _cli_argv(srv)
 
-    assert argv[argv.index("--tools") + 1] == ""
+    assert _option_values(argv, "--tools") == [""]
 
 
 def test_claude_restricted_reaches_the_cli(start_sidecar: StartSidecar) -> None:

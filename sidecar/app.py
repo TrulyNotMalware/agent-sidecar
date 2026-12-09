@@ -1,7 +1,7 @@
 import asyncio
 import contextlib
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -11,13 +11,16 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from fastapi.utils import is_body_allowed_for_status_code
 from opentelemetry.sdk.trace import TracerProvider
+from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .admission import Admission
 from .codex_runner import ensure_codex_auth
 from .config import Settings, get_settings
 from .errors import ApiError, ErrorCode
 from .mcp import static_mcp_server_names
+from .models import MAX_REQUEST_BODY_BYTES
 from .observability.logging import configure_logging, get_logger
 from .observability.redaction import register_secrets
 from .observability.tracing import configure_tracing, shutdown_tracing
@@ -69,6 +72,37 @@ def _prepare_filesystem(settings: Settings) -> None:
         log.warning("mcp.static_config_ignored", provider="codex", servers=names)
 
 
+class _DeclaredBodyLimit:
+    """Refuse a request whose Content-Length is over the limit, unread, as a JSON 413.
+
+    The converse route's own max_body_size counts what actually arrives (a chunked
+    body too) and answers through the HTTPException handler. A length declared too
+    large up front, Starlette's limiter would answer in plain text — not the
+    {code, message} shape every error has.
+    """
+
+    def __init__(self, app: ASGIApp, *, max_body_size: int) -> None:
+        self.app = app
+        self.max_body_size = max_body_size
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and _declared_length(scope) > self.max_body_size:
+            response = JSONResponse(
+                status_code=413,
+                content={"code": ErrorCode.BAD_REQUEST.value, "message": "Content Too Large"},
+            )
+            await response(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
+def _declared_length(scope: Scope) -> int:
+    try:
+        return int(Headers(scope=scope).get("content-length", "0"))
+    except ValueError:
+        return 0  # not a number: the server's HTTP parser has its own say on it
+
+
 def create_app() -> FastAPI:
     settings = get_settings()
     configure_logging(level=settings.log_level, redact=not settings.log_prompts)
@@ -99,7 +133,7 @@ def create_app() -> FastAPI:
     tracer_provider: TracerProvider | None = None
 
     @asynccontextmanager
-    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         await asyncio.to_thread(_prepare_filesystem, settings)
         if settings.provider == "codex":
             authed = await ensure_codex_auth()
@@ -126,6 +160,7 @@ def create_app() -> FastAPI:
     app.include_router(cancel.router)
     app.include_router(sessions.router)
     app.include_router(converse.router)
+    app.add_middleware(_DeclaredBodyLimit, max_body_size=MAX_REQUEST_BODY_BYTES)
 
     # Every error body on the wire is {"code", "message"} (openapi `Error`), whether it
     # comes from a dependency (auth), a route (cancel 404) or validation (400).

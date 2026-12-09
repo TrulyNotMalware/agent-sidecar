@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import Iterator
+from collections.abc import Generator
 from typing import TYPE_CHECKING
 
 from .errors import ApiError, ErrorCode
@@ -70,7 +70,7 @@ class Admission:
         return self._by_session.get(session_key)
 
     @contextlib.contextmanager
-    def exclusive(self, session_key: str) -> Iterator[None]:
+    def exclusive(self, session_key: str) -> Generator[None, None, None]:
         """Keep turns off `session_key` while the caller works on its files.
 
         Raises ApiError(BUSY) if a turn holds it (including one still closing its

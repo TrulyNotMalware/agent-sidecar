@@ -85,6 +85,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '413':
+          $ref: '#/components/responses/TooLarge'
         '429':
           $ref: '#/components/responses/Busy'
         '500':
@@ -586,6 +588,15 @@ components:
           schema:
             type: string
             example: Bearer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    TooLarge:
+      description: |
+        The request body is over 16 MiB (code `bad_request`). Checked before the
+        bearer token: a `Content-Length` over the limit is refused without reading
+        the body, a chunked body once it runs over.
       content:
         application/json:
           schema:

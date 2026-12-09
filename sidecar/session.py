@@ -3,7 +3,7 @@ import hashlib
 import re
 import shutil
 import tempfile
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncGenerator, Iterable
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -77,7 +77,7 @@ def remove_paths(paths: Iterable[Path]) -> int:
 
 
 @asynccontextmanager
-async def stateless_workspace(*, parent: Path | None = None) -> AsyncIterator[Path]:
+async def stateless_workspace(*, parent: Path | None = None) -> AsyncGenerator[Path, None]:
     """Create a fresh workspace directory and remove it on exit.
 
     Used for `mode=stateless` requests where session continuity is not desired

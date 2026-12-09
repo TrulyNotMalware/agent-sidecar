@@ -115,3 +115,17 @@ def test_allowed_models_are_a_comma_list() -> None:
 
     assert s.allowed_models_names == ("claude-a", "claude-b")
     assert _settings(bearer_secret="x").allowed_models_names == ()
+
+
+@pytest.mark.parametrize("blank", ["", "  "])
+def test_blank_optional_paths_and_url_mean_unset(blank: str) -> None:
+    # The image presets CLAUDE_MD_PATH and MCP_CONFIG_PATH; a k8s env entry can blank
+    # them but not unset them. Blank used to be Path(".") — the cwd, a directory: every
+    # turn then failed reading it as the base system prompt or passing it as mcp.json.
+    s = _settings(
+        bearer_secret="x", claude_md_path=blank, mcp_config_path=blank, mcp_server_url=blank
+    )
+
+    assert s.claude_md_path is None
+    assert s.mcp_config_path is None
+    assert s.mcp_server_url is None

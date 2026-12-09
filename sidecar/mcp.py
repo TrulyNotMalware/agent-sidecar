@@ -4,7 +4,7 @@ import os
 import re
 import shutil
 import tempfile
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -81,7 +81,7 @@ def per_turn_mcp_servers(
 
 
 @asynccontextmanager
-async def private_mcp_config(servers: dict[str, Any]) -> AsyncIterator[Path]:
+async def private_mcp_config(servers: dict[str, Any]) -> AsyncGenerator[Path, None]:
     """Write `servers` as an mcp.json readable only by this user; delete it on exit.
 
     The SDK serialises a dict `mcp_servers` into `--mcp-config '<json>'` on the CLI's
@@ -94,7 +94,7 @@ async def private_mcp_config(servers: dict[str, Any]) -> AsyncIterator[Path]:
 
 
 @asynccontextmanager
-async def private_file(name: str, content: str) -> AsyncIterator[Path]:
+async def private_file(name: str, content: str) -> AsyncGenerator[Path, None]:
     """Write `content` to a file only this user can read; delete it on exit.
 
     For what must not go on a CLI's argv, where every process can read it via `ps`

@@ -11,6 +11,11 @@ SESSION_ID_PATTERN = (
 
 MAX_OUTPUT_SCHEMA_BYTES = 64 * 1024
 
+# What one request may make the sidecar buffer: FastAPI reads a JSON body whole, before
+# any dependency (the bearer check) runs. The largest valid prompt still fits: 1,000,000
+# characters at up to 12 bytes each JSON-escaped (an astral character as two \uXXXX).
+MAX_REQUEST_BODY_BYTES = 16 * 1024 * 1024
+
 
 class ConverseRequest(BaseModel):
     model_config = ConfigDict(validate_by_name=True, extra="forbid")

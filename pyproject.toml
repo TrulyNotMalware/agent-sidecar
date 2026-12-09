@@ -5,30 +5,38 @@ description = "Language-agnostic HTTP+SSE sidecar that exposes the Claude Agent 
 requires-python = ">=3.12"
 license = { text = "MIT" }
 authors = [{ name = "Claude Sidecar Maintainers" }]
+# Floors marked "security" exclude versions with published advisories; the runtime lock
+# (constraints.txt) is what the image installs.
 dependencies = [
-    "fastapi>=0.115",
+    # max_body_size (routes/converse.py); requires starlette>=1.6, past the starlette
+    # advisories (CVE-2026-48710 and others, fixed by 1.3.1)
+    "fastapi>=0.164",
     "uvicorn[standard]>=0.32",
+    "h11>=0.16",  # security: CVE-2025-43859 (uvicorn itself allows h11>=0.8)
     "pydantic>=2.11",  # validate_by_name
-    "pydantic-settings>=2.6",
+    "pydantic-settings>=2.14.2",  # security: CVE-2026-58203
     "sse-starlette>=3.4",  # shutdown_event / grace; verified with 3.4.1
     "claude-agent-sdk>=0.2.161,<0.3",  # runners depend on CLI flag semantics; bump deliberately
     "prometheus-client>=0.20",
     "structlog>=24",
-    "opentelemetry-api>=1.27",
-    "opentelemetry-sdk>=1.27",
-    "opentelemetry-instrumentation-fastapi>=0.48b0",
-    "opentelemetry-exporter-otlp-proto-http>=1.27",
+    # security: CVE-2026-114603, CVE-2026-126360 (opentelemetry-api); the sdk pins the
+    # api to its own version, and the instrumentation to its semantic conventions
+    "opentelemetry-api>=1.45.2",
+    "opentelemetry-sdk>=1.45.2",
+    "opentelemetry-instrumentation-fastapi>=0.66b2",
+    "opentelemetry-exporter-otlp-proto-http>=1.45.2",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=8",
+    "pytest>=9.0.3",  # security: CVE-2025-71176
     "pytest-asyncio>=0.24",
     "httpx>=0.27",
     "ruff>=0.16",  # the formatter and rule semantics the project is checked with
     "mypy>=2.3",
-    # tests/integration/fake_mcp_server.py (the SDK allows mcp>=1.23,<3)
-    "mcp>=2",
+    # tests/integration/fake_mcp_server.py (the SDK allows mcp>=1.23,<3); security:
+    # CVE-2026-59951, CVE-2026-115563, CVE-2026-116684, CVE-2026-116685, CVE-2026-116686
+    "mcp>=2.2",
 ]
 
 [build-system]
